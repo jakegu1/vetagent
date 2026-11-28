@@ -892,10 +892,12 @@ def test_discovery_guide_and_its_runnable_example():
         return
     program = compile(html.unescape(matched.group(1)), "<published discovery example>", "exec")
     handoff = {"address": "So11111111111111111111111111111111111111112", "chain_hint": "solana"}
+    client_headers = []
 
     def run_example(pools, returned_chain="solana", status="ok", tool_error=False, stale=False):
         calls = []
         def respond(request, **kwargs):
+            client_headers.append((request.get_header("User-agent"), request.get_header("X-mcp-client")))
             message = json.loads(request.data)["params"]
             calls.append(message)
             if message["name"] == "find_new_hot_pools":
@@ -916,6 +918,8 @@ def test_discovery_guide_and_its_runnable_example():
 
     row = {"assessment_args": handoff, "pool_id": "not-the-token-address"}
     calls, result = run_example([row])
+    check("both published requests identify the example without using the project's self-test tag",
+          client_headers == [("PoolDiscoveryExample/1.0", None)] * 2)
     check("public example selects trending before its limit, passes exact handoff and pauses on unknown",
           [x["name"] for x in calls] == ["find_new_hot_pools", "assess_token_risk"]
           and calls[0]["arguments"] == {"chain": "solana", "listing": "trending", "limit": 3}

@@ -465,7 +465,8 @@ def call(name, arguments):
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                "params": {"name": name, "arguments": arguments}}
     request = Request("https://vetagent.dev/mcp", data=json.dumps(payload).encode(),
-                      headers={"Content-Type": "application/json",
+                      headers={"User-Agent": "PoolDiscoveryExample/1.0",
+                               "Content-Type": "application/json",
                                "Accept": "application/json, text/event-stream"})
     with urlopen(request, timeout=30) as response:
         reply = json.load(response)
