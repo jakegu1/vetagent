@@ -10,7 +10,11 @@ checked by tests/test_published_numbers.py, like every other surface. The oracle
 benchmark is not named here: src/ must never contain its name (DECISIONS B2).
 """
 
+import json
+from html import escape
+
 import assessment_ui
+from mcp_server import TOOLS
 
 
 _CSS = """
@@ -106,7 +110,8 @@ to add it first. <a href="https://support.claude.com/en/articles/11175166-get-st
   }
 }</code></pre>
 <p>Three tools: <code>assess_token_risk</code> (the verdict), <code>get_token_liquidity</code>
-(price and depth only) and <code>find_new_hot_pools</code> (discovery, never an endorsement).</p>
+(price and depth only) and <code>find_new_hot_pools</code> (discovery, never an endorsement).
+See <a href="/tools/find-new-hot-pools">how to shortlist trending pools and check a token on the same network</a>.</p>
 
 <h3 id="python-mcp">Python</h3>
 <p>Install the official MCP SDK in your Python 3.10+ client environment.</p>
@@ -538,5 +543,125 @@ CHECK_HTML = _page(
     "operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}""",
     extra_css=_CHECK_CSS)
 
+_DISCOVERY_EXAMPLE = """import json
+from urllib.request import Request, urlopen
+
+
+def call(name, arguments):
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}}
+    request = Request("https://vetagent.dev/mcp", data=json.dumps(payload).encode(),
+                      headers={"User-Agent": "PoolDiscoveryExample/1.0",
+                               "Content-Type": "application/json",
+                               "Accept": "application/json, text/event-stream"})
+    with urlopen(request, timeout=30) as response:
+        reply = json.load(response)
+    if "error" in reply or reply["result"].get("isError"):
+        raise RuntimeError(f"{name} failed")
+    return reply["result"]["structuredContent"]
+
+
+scan = call("find_new_hot_pools", {"chain": "solana", "listing": "trending", "limit": 3})
+print(f"{scan['count']} returned from {scan['scanned']} observed pools")
+if scan["status"] != "ok":
+    print("Incomplete scan. Check sources_failed before using this list.")
+elif scan.get("served_stale"):
+    print("Cached fallback. Recheck the listing before using it as current.")
+elif not scan["pools"]:
+    print("The observed listing was empty.")
+else:
+    target = scan["pools"][0].get("assessment_args")
+    if not target:
+        print("The first row has no token handoff. Skip it.")
+    else:
+        risk = call("assess_token_risk", target)
+        if risk.get("evidence", {}).get("chain_searched") != target["chain_hint"]:
+            print("The assessment did not confirm the selected network. Skip this result.")
+        elif risk["risk_level"] == "unknown":
+            print("Unknown risk. Pause and inspect evidence.data_gaps.")
+        else:
+            print(risk["risk_level"], risk.get("recommendation", ""))"""
+
+
+def _discovery_fields(schema):
+    rows = []
+    for name, field in schema["properties"].items():
+        shape = field.get("type", "")
+        if isinstance(shape, list):
+            shape = " or ".join(shape)
+        details = [shape]
+        if "enum" in field:
+            details.append(" / ".join(field["enum"]))
+        if "default" in field:
+            details.append("default %s" % field["default"])
+        if "minimum" in field and "maximum" in field:
+            details.append("%s to %s" % (field["minimum"], field["maximum"]))
+        if name in schema.get("required", []):
+            details.append("required")
+        rows.append('<tr><th scope="row"><code>%s</code></th><td>%s</td></tr>'
+                    % (escape(name), escape(", ".join(details))))
+    return ('<table><thead><tr><th>Field</th><th>Contract</th></tr></thead><tbody>'
+            + "".join(rows) + "</tbody></table>")
+
+
+_DISCOVERY_TOOL = next(tool for tool in TOOLS if tool["name"] == "find_new_hot_pools")
+_DISCOVERY_RESULT = _DISCOVERY_TOOL["outputSchema"]
+_DISCOVERY_BODY = """
+<article style="overflow-wrap:anywhere">
+<h1>How to find trending Solana pools and check a token with MCP</h1>
+<p class="lede">Call <code>find_new_hot_pools</code> with the chain and
+<code>listing=trending</code> to get a shortlist. Each eligible row includes
+<code>assessment_args</code> for a separate token risk check.</p>
+<h2>Choose which pools to look at</h2>
+<p>The default <code>mixed</code> listing puts new pools before trending pools. A small
+limit can therefore return only new pools. Select <code>trending</code> to take the
+provider's trending order on the requested network before applying the limit. This is a
+listing snapshot. It can miss newly created pools between reads.</p>
+<p><code>scanned</code> counts distinct pools examined in this response and
+<code>count</code> counts the rows returned. Check <code>sources_ok</code> and
+<code>sources_failed</code>. A mixed scan can return <code>partial</code> when one
+listing fails. A trending-only scan reports an error if that listing fails. A successful
+empty list means the selected source answered with no rows. <code>served_stale</code>,
+when present, identifies cached fallback data and its age.</p>
+<h2>Run a shortlist and check its first token</h2>
+<p>This Python 3 example uses the standard library. It reads up to three Solana
+trending pools and sends the first row's token and network unchanged to
+<code>assess_token_risk</code> when the handoff is available. It needs no key or wallet.</p>
+<pre><code class="language-python">%s</code></pre>
+<p>Consider pool age, current liquidity and 24-hour volume together. Missing values
+leave those observations unknown. A trending entry cannot establish sustained funding
+or whether a holder can sell. <code>pool_id</code> identifies the discovered venue.
+The next call uses the token address in <code>assessment_args</code> and can select
+another pool. Verify <code>evidence.chain_searched</code> before using its answer for the
+requested network. Even when the network matches, the verdict alone cannot establish
+whether the discovered pool was tested. No sell test
+runs on Solana. If the verdict is <a href="/unknown">unknown</a>, keep
+automated action paused.</p>
+<h2>Discovery fields</h2>
+<p>These tables use the same schema as the MCP server's <code>tools/list</code>.</p>
+<details><summary>Request fields</summary>%s</details>
+<details><summary>Response fields</summary>%s</details>
+<details><summary>Fields in each pool row</summary>%s</details>
+<details><summary>Full input and output JSON schemas</summary>
+<pre><code class="language-json">%s</code></pre></details>
+<p>See the <a href="/api">API integration guide</a> for client setup and
+<a href="/method">the assessment method</a> for the limits of the follow-up check.</p>
+</article>
+""" % (escape(_DISCOVERY_EXAMPLE), _discovery_fields(_DISCOVERY_TOOL["inputSchema"]),
+       _discovery_fields(_DISCOVERY_RESULT),
+       _discovery_fields(_DISCOVERY_RESULT["properties"]["pools"]["items"]),
+       escape(json.dumps({key: _DISCOVERY_TOOL[key] for key in
+                          ("name", "inputSchema", "outputSchema")}, indent=2)))
+
+DISCOVERY_HTML = _page(
+    "/tools/find-new-hot-pools", "Find trending Solana pools with MCP - VetAgent",
+    "Get a chain-scoped shortlist of trending pools, check listing coverage and pass a "
+    "selected token to a separate risk assessment with a runnable Python example.",
+    _DISCOVERY_BODY,
+    """{"@context":"https://schema.org","@type":"TechArticle",
+    "headline":"How to find trending Solana pools and check a token with MCP",
+    "url":"https://vetagent.dev/tools/find-new-hot-pools",
+    "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"}}""")
+
 PAGES = {"/api": API_HTML, "/unknown": UNKNOWN_HTML, "/method": METHOD_HTML,
-         "/honeypot-check": CHECK_HTML}
+         "/honeypot-check": CHECK_HTML, "/tools/find-new-hot-pools": DISCOVERY_HTML}

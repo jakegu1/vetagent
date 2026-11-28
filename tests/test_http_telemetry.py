@@ -865,6 +865,93 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
                                                 for p in ("/api", "/unknown", "/method")))
 
 
+def test_discovery_guide_and_its_runnable_example():
+    import contextlib
+    import html
+    import json
+    from unittest.mock import patch
+
+    def fetch(path):
+        return asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev" + path)))
+
+    path = "/tools/find-new-hot-pools"
+    url = "https://vetagent.dev" + path
+    response = fetch(path)
+    body = response.body or ""
+    check("discovery guide returns HTML", response.status == 200 and
+          "text/html" in response.headers.get("content-type", ""))
+    if response.status != 200:
+        return
+    structured = re.search(r'<script type="application/ld\+json">(.*?)</script>', body, re.S)
+    article = json.loads(structured.group(1)) if structured else {}
+    check("guide has one heading and an accurate article URL", body.count("<h1>") == 1
+          and article.get("@type") == "TechArticle" and article.get("url") == url
+          and '<link rel="canonical" href="%s">' % url in body)
+    check("API, sitemap and machine-readable reference link to this recipe", all(
+        path in fetch(source).body for source in ("/api", "/sitemap.xml", "/llms-full.txt")))
+    check("links lead back to integration help and measurement limitations",
+          all('href="%s"' % page in body for page in ("/api", "/method")))
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "find_new_hot_pools")
+    rows = tool["outputSchema"]["properties"]["pools"]["items"]["properties"]
+    expected = set(tool["inputSchema"]["properties"]) | set(tool["outputSchema"]["properties"]) | set(rows)
+    fields = re.findall(r"<th scope=\"row\"><code>([^<]+)</code></th>", body)
+    check("field tables match only the discovery tool's published contract", set(fields) == expected)
+    raw = re.search(r'<pre><code class="language-json">(.*?)</code></pre>', body, re.S)
+    check("nested fields and constraints match the actual discovery tool declaration",
+          raw is not None and json.loads(html.unescape(raw.group(1))) == {
+              key: tool[key] for key in ("name", "inputSchema", "outputSchema")})
+    matched = re.search(r'<pre><code class="language-python">(.*?)</code></pre>', body, re.S)
+    check("includes a runnable Python example", matched is not None)
+    if not matched:
+        return
+    program = compile(html.unescape(matched.group(1)), "<published discovery example>", "exec")
+    handoff = {"address": "So11111111111111111111111111111111111111112", "chain_hint": "solana"}
+    client_headers = []
+
+    def run_example(pools, returned_chain="solana", status="ok", tool_error=False, stale=False):
+        calls = []
+        def respond(request, **kwargs):
+            client_headers.append((request.get_header("User-agent"), request.get_header("X-mcp-client")))
+            message = json.loads(request.data)["params"]
+            calls.append(message)
+            if message["name"] == "find_new_hot_pools":
+                data = {"status": status, "count": len(pools), "scanned": 20, "pools": pools}
+                if stale:
+                    data["served_stale"] = [{"source": "trending", "age_seconds": 300}]
+            else:
+                data = {"risk_level": "unknown", "evidence": {"chain_searched": returned_chain}}
+            return io.BytesIO(json.dumps({"result": {"isError": tool_error,
+                                                     "structuredContent": data}}).encode())
+        output = io.StringIO()
+        with patch("urllib.request.urlopen", respond), contextlib.redirect_stdout(output):
+            try:
+                exec(program, {})
+            except RuntimeError as exc:
+                output.write(str(exc))
+        return calls, output.getvalue().lower()
+
+    row = {"assessment_args": handoff, "pool_id": "not-the-token-address"}
+    calls, result = run_example([row])
+    check("both published requests identify the example without using the project's self-test tag",
+          client_headers == [("PoolDiscoveryExample/1.0", None)] * 2)
+    check("public example selects trending before its limit, passes exact handoff and pauses on unknown",
+          [x["name"] for x in calls] == ["find_new_hot_pools", "assess_token_risk"]
+          and calls[0]["arguments"] == {"chain": "solana", "listing": "trending", "limit": 3}
+          and calls[1]["arguments"] == handoff and "unknown" in result and "pause" in result)
+    calls, result = run_example([row], returned_chain="base")
+    check("example withholds a verdict for a different returned chain",
+          len(calls) == 2 and "network" in result and "unknown" not in result)
+    for label, pools, status, error in [("empty", [], "ok", False),
+                                        ("no token handoff", [{}], "ok", False),
+                                        ("incomplete", [row], "partial", False),
+                                        ("tool failed", [row], "ok", True)]:
+        calls, result = run_example(pools, status=status, tool_error=error)
+        check("example skips assessment when %s" % label, len(calls) == 1 and bool(result))
+    calls, result = run_example([row], stale=True)
+    check("a stale fallback is visible and cannot be used as a current shortlist",
+          len(calls) == 1 and "cached" in result)
+
+
 def test_an_unissued_verification_token_is_absent_not_wrong():
     """The OpenAI challenge path 404s until a real token exists, and never guesses one.
 
