@@ -373,8 +373,7 @@ def test_a_caller_can_name_itself_on_every_request():
     check("the header is allowed cross-origin, or a browser blocks the caller trying",
           "x-mcp-client" in entry._CORS["access-control-allow-headers"])
 
-    landing = io.open(os.path.join(ROOT, "src", "landing.html"),
-                      encoding="utf-8").read()
+    landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     check("our own demo button sends it, so browser clicks stop hiding in 'mozilla'",
           "X-MCP-Client" in landing and "vetagent-landing-demo" in landing)
     # The page used to call run() on load, so every visit -- crawlers that execute JS
@@ -388,6 +387,21 @@ def test_a_caller_can_name_itself_on_every_request():
     tail = script[:body_end].rstrip().splitlines()[-1].strip()
     check("the demo does not run until someone asks it to",
           tail != "run();", "the script ends by calling run() on page load")
+
+
+def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
+    import json
+    response = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/honeypot-check")))
+    check("online checker returns HTML", response.status == 200, str(response.status))
+    runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
+    with open(os.path.join(ROOT, "tests", "fixtures", "homepage_assessment_cases.json"),
+              encoding="utf-8") as handle:
+        recorded = json.load(handle)
+    result = subprocess.run(["node", runner], input=json.dumps(
+        {"html": response.body, "surface": "honeypot-check", "recorded": recorded}),
+        capture_output=True, text=True)
+    check("online checker renders the actual API levels, network scope and next step",
+          result.returncode == 0, result.stderr)
 
 
 def test_landing_trial_runs_the_served_script_with_request_scope():
@@ -815,7 +829,7 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
     import struct
     w = entry.Default()
     sitemap = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev/sitemap.xml"))).body or ""
-    for path in ("/api", "/unknown", "/method"):
+    for path in ("/api", "/unknown", "/method", "/honeypot-check"):
         r = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev" + path)))
         body = r.body or ""
         check("%s returns 200 HTML" % path, r.status == 200

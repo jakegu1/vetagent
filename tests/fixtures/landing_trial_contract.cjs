@@ -1,7 +1,7 @@
 // Built-ins only. Execute the real Worker-served inline script with controlled replies.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const {html, recorded, controls} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const {html, recorded, controls, surface} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
 const chains = ['arbitrum', 'avalanche', 'base', 'bsc', 'ethereum', 'optimism', 'polygon', 'solana'];
 const attrs = s => Object.fromEntries([...s.matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
@@ -31,7 +31,7 @@ function boot() {
       fire(type, event = {}) { if (listeners[type]) listeners[type](event); }};
   }
   const nodes = {};
-  for (const m of html.matchAll(/<(input|button|div|select)\b([^>]*)>/g)) {
+  for (const m of html.matchAll(/<(input|button|div|select|form)\b([^>]*)>/g)) {
     const a = attrs(m[2]);
     if (a.id) nodes[a.id] = element(a);
   }
@@ -381,7 +381,49 @@ const cases = {
   }
 };
 
+async function checkStandalone() {
+  for (const {args, result} of recorded) {
+    const b = boot();
+    b.nodes.addr.value = args.address;
+    b.nodes.chain.value = args.chain_hint || '';
+    b.nodes.check.fire('submit', {preventDefault() {}});
+    b.requests[0].resolve(response(result)); await tick();
+    assert.ok(front(b.text()).includes('Selected pool liquidity estimate:'),
+      'recorded pool must render: ' + b.text().slice(0, 420));
+    assert.ok(front(b.text()).includes('>' + result.risk_level + '</span>'));
+  }
+  for (const level of ['low', 'medium', 'high', 'unknown']) {
+    const b = boot();
+    assert.equal(b.requests.length, 0);
+    b.nodes.addr.value = '0x' + 'ab'.repeat(20);
+    b.nodes.chain.value = 'polygon';
+    b.nodes.check.fire('submit', {preventDefault() {}});
+    const [q] = b.requests;
+    assert.equal(b.requests.length, 1);
+    assert.equal(q.args.chain_hint, 'polygon');
+    assert.equal(q.options.headers['X-MCP-Client'], 'vetagent-check-page');
+    const value = {...verdict('base'), risk_level: level, risk_score: 42,
+      recommendation: 'Scoped engine recommendation', next_action: 'abstain',
+      network_selection: {requested_chain: 'polygon', returned_chain: 'base',
+        status: 'different', lookup: 'empty'}};
+    q.resolve(response(value)); await tick();
+    const shown = front(b.text());
+    assert.ok(shown.includes('>' + level + '</span>'));
+    for (const text of ['Selected network: polygon', 'Assessment network: base',
+      'Risk on base', 'does not establish an assessment on the selected network',
+      'DexScreener returned no pools for polygon.']) assert.ok(shown.includes(text), text);
+    assert.ok(shown.includes(value.recommendation), 'engine recommendation for ' + level);
+    if (level === 'unknown') {
+      assert.ok(shown.includes('Keep automated actions paused'));
+      assert.ok(!shown.includes('score 42'));
+    } else {
+      assert.ok(shown.includes(value.recommendation) && shown.includes('score 42'));
+    }
+  }
+}
+
 (async () => {
+  if (surface === 'honeypot-check') { await checkStandalone(); return; }
   let failed = 0;
   for (const [name, test] of Object.entries(cases)) {
     try { await test(); console.log('PASS ' + name); }

@@ -10,14 +10,17 @@ checked by tests/test_published_numbers.py, like every other surface. The oracle
 benchmark is not named here: src/ must never contain its name (DECISIONS B2).
 """
 
+import assessment_ui
+
+
 _CSS = """
  :root{--bg:#0B1110;--panel:#111917;--line:#1E2B29;--txt:#DDE7E4;--dim:#8AA09C;--accent:#3FBFAA}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--txt);line-height:1.7;
    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
  main{max-width:46rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
- nav{font-size:.9rem;color:var(--dim);margin-bottom:2rem}
- nav a{color:var(--dim);margin-right:1rem}
+ nav{display:flex;flex-wrap:wrap;gap:.25rem 1rem;font-size:.9rem;color:var(--dim);margin-bottom:2rem}
+ nav a{color:var(--dim)}
  h1{font-size:1.9rem;line-height:1.3;margin:0 0 .6rem;text-wrap:balance}
  h2{font-size:1.15rem;margin:2.2rem 0 .6rem}
  .lede{color:var(--dim);font-size:1.05rem;margin:0 0 1.5rem}
@@ -35,10 +38,11 @@ _CSS = """
 """
 
 _NAV = ('<nav><a href="/">VetAgent</a><a href="/api">API</a><a href="/unknown">unknown</a>'
-        '<a href="/method">Method</a><a href="https://github.com/jakegu1/vetagent">GitHub</a></nav>')
+        '<a href="/method">Method</a><a href="/honeypot-check">Honeypot checker</a>'
+        '<a href="https://github.com/jakegu1/vetagent">GitHub</a></nav>')
 
 
-def _page(path, title, description, body, jsonld):
+def _page(path, title, description, body, jsonld, extra_css=""):
     url = "https://vetagent.dev%s" % path
     return """<!DOCTYPE html>
 <html lang="en">
@@ -72,7 +76,7 @@ def _page(path, title, description, body, jsonld):
 risk; not investment advice.</footer>
 </main></body></html>
 """ % {"title": title, "description": description, "url": url, "jsonld": jsonld,
-       "css": _CSS, "nav": _NAV, "body": body}
+       "css": _CSS + extra_css, "nav": _NAV, "body": body}
 
 
 # ------------------------------------------------------------------ /api
@@ -451,4 +455,88 @@ METHOD_HTML = _page(
     _METHOD_BODY, _METHOD_JSONLD)
 
 
-PAGES = {"/api": API_HTML, "/unknown": UNKNOWN_HTML, "/method": METHOD_HTML}
+_CHECK_BODY = """
+<h1>Token honeypot checker</h1>
+<p class="lede">Check a token address for sell restrictions and liquidity. See which network
+and pool the result covers, the evidence behind the risk level, and which checks are missing.</p>
+<form id="check" autocomplete="off">
+  <label for="addr">Token contract address</label>
+  <input id="addr" placeholder="0x… or a Solana mint address" required
+         spellcheck="false" autocapitalize="none" inputmode="text">
+  <label for="chain">Network</label>
+  <select id="chain">
+    <option value="">Auto-detect</option>
+    <option value="ethereum">Ethereum</option><option value="bsc">BSC</option>
+    <option value="base">Base</option><option value="arbitrum">Arbitrum</option>
+    <option value="optimism">Optimism</option><option value="polygon">Polygon</option>
+    <option value="avalanche">Avalanche</option><option value="solana">Solana</option>
+  </select>
+  <button id="go" type="submit">Check token</button>
+</form>
+<div id="verdict" role="status" aria-live="polite"></div>
+<noscript>Enable JavaScript to run a check here, or use the <a href="/api">HTTP API</a>.</noscript>
+<h2>Can this token be sold?</h2>
+<p>A token honeypot can allow purchases while blocking sales. On Ethereum, BSC and Base,
+the checker reports available sell-simulation and tax evidence. Compare the simulation pool
+with the displayed market before interpreting a result. Your wallet, route and trade size
+can produce a different outcome.</p>
+<p>On Arbitrum, Optimism, Polygon and Avalanche, the sell simulator has no coverage.
+On Solana, VetAgent examines token authorities and available liquidity. These observations
+cannot establish that a sale would succeed.</p>
+<h2>Read the risk level</h2>
+<p><strong>Low</strong>, <strong>medium</strong> and <strong>high</strong> describe the
+observed signals for the returned network. <strong>Unknown</strong> means a critical check
+is incomplete. Read the missing check and the suggested next step before acting.
+See <a href="/unknown">how to interpret an incomplete assessment</a> and
+<a href="/method">how VetAgent measures its accuracy</a>.</p>
+<p>Building an integration? The <a href="/api">HTTP and MCP documentation</a> includes
+request examples, response fields and limits.</p>
+"""
+
+_CHECK_CSS = """
+ #check{display:grid;gap:.55rem;background:var(--panel);border:1px solid var(--line);
+   border-radius:8px;padding:1.25rem}
+ #check input,#check select,#check button{min-width:0;min-height:44px;
+   padding:.65rem .8rem;border:1px solid #58716a;border-radius:5px;
+   color:var(--txt);background:var(--bg);font:inherit}
+ #check label{font-weight:600}
+ #check button{margin-top:.5rem;background:var(--accent);color:#071612;font-weight:700;cursor:pointer}
+ #check button:disabled{opacity:.65;cursor:wait}
+ #check :focus-visible{outline:3px solid var(--txt);outline-offset:2px}
+ #verdict{--ok:#7ed7a6;--warn:#efcd82;--crit:#ffa398;overflow-wrap:anywhere}
+ #verdict.show{border-left:3px solid var(--accent);padding:.75rem 1rem;margin:1.2rem 0}
+ #verdict .vhead{display:flex;flex-wrap:wrap;gap:.7rem;align-items:baseline;margin:.6rem 0}
+ #verdict .vlevel{font-weight:700;text-transform:uppercase}
+ #verdict .sig,#verdict .rec,#verdict details{margin:.65rem 0}
+ #verdict .request-scope,#verdict .vmeta{color:var(--dim)}
+ #verdict pre{white-space:pre-wrap;overflow-wrap:anywhere}
+"""
+
+_CHECK_INIT = """
+<script>
+(function () {
+  var input = document.getElementById('addr');
+  var btn = document.getElementById('go');
+  var out = document.getElementById('verdict');
+  var network = document.getElementById('chain');
+  var latestRequest = 0;
+  function selectedNetwork() { return network.value; }
+  document.getElementById('check').addEventListener('submit', function (event) {
+    event.preventDefault();
+    run();
+  });
+"""
+
+CHECK_HTML = _page(
+    "/honeypot-check", "Free token honeypot checker | VetAgent",
+    "Check a token address for sell restrictions and liquidity. See the assessed network, "
+    "risk level and missing evidence. Free, no signup.",
+    _CHECK_BODY + _CHECK_INIT + assessment_ui.USD_FORMATTER + "\n" + assessment_ui.script_for(
+        "vetagent-check-page", include_unknown_recommendation=True) + "\n})();\n</script>",
+    """{"@context":"https://schema.org","@type":"WebApplication","name":"VetAgent token honeypot checker",
+    "url":"https://vetagent.dev/honeypot-check","applicationCategory":"FinanceApplication",
+    "operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}""",
+    extra_css=_CHECK_CSS)
+
+PAGES = {"/api": API_HTML, "/unknown": UNKNOWN_HTML, "/method": METHOD_HTML,
+         "/honeypot-check": CHECK_HTML}
