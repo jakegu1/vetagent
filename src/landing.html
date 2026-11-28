@@ -609,19 +609,7 @@
     return merged.length > 8;
   }
 
-  function usd(value, signed) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) { return 'Unavailable'; }
-    var amount = Math.abs(value);
-    if (amount > 0 && amount < 0.01) {
-      var direction = value < 0 ? 'decrease of ' : 'increase of ';
-      return (signed ? direction : '') + 'less than $0.01';
-    }
-    var sign = !signed || value === 0 ? '' : value < 0 ? '-' : '+';
-    return sign + '$' + (signed ? amount : value).toLocaleString('en-US', {
-      minimumFractionDigits: amount > 0 && amount < 1 ? 2 : 0,
-      maximumFractionDigits: 2
-    });
-  }
+/* USD_FORMATTER */
 
   document.getElementById('liquidity-clear').addEventListener('click', function () {
     ++liquidityRequest;

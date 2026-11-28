@@ -10,7 +10,8 @@ def script_for(client, *, include_unknown_recommendation=False):
 
 
 def render_landing(template, client):
-    return template.replace("/* ASSESSMENT_UI */", script_for(client))
+    return (template.replace("/* ASSESSMENT_UI */", script_for(client))
+            .replace("/* USD_FORMATTER */", USD_FORMATTER))
 
 
 _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'var(--crit)', unknown: 'var(--dim)'};
@@ -211,5 +212,20 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       if (request !== latestRequest) { return; }
       btn.disabled = false;
       show(submitted + '<span class="high">Request failed: ' + esc(e.message) + '</span>');
+    });
+  }"""
+
+
+USD_FORMATTER = r"""  function usd(value, signed) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) { return 'Unavailable'; }
+    var amount = Math.abs(value);
+    if (amount > 0 && amount < 0.01) {
+      var direction = value < 0 ? 'decrease of ' : 'increase of ';
+      return (signed ? direction : '') + 'less than $0.01';
+    }
+    var sign = !signed || value === 0 ? '' : value < 0 ? '-' : '+';
+    return sign + '$' + (signed ? amount : value).toLocaleString('en-US', {
+      minimumFractionDigits: amount > 0 && amount < 1 ? 2 : 0,
+      maximumFractionDigits: 2
     });
   }"""
