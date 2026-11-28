@@ -394,8 +394,12 @@ def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
     response = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/honeypot-check")))
     check("online checker returns HTML", response.status == 200, str(response.status))
     runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
+    with open(os.path.join(ROOT, "tests", "fixtures", "homepage_assessment_cases.json"),
+              encoding="utf-8") as handle:
+        recorded = json.load(handle)
     result = subprocess.run(["node", runner], input=json.dumps(
-        {"html": response.body, "surface": "honeypot-check"}), capture_output=True, text=True)
+        {"html": response.body, "surface": "honeypot-check", "recorded": recorded}),
+        capture_output=True, text=True)
     check("online checker renders the actual API levels, network scope and next step",
           result.returncode == 0, result.stderr)
 

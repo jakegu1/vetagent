@@ -382,6 +382,16 @@ const cases = {
 };
 
 async function checkStandalone() {
+  for (const {args, result} of recorded) {
+    const b = boot();
+    b.nodes.addr.value = args.address;
+    b.nodes.chain.value = args.chain_hint || '';
+    b.nodes.check.fire('submit', {preventDefault() {}});
+    b.requests[0].resolve(response(result)); await tick();
+    assert.ok(front(b.text()).includes('Selected pool liquidity estimate:'),
+      'recorded pool must render: ' + b.text().slice(0, 420));
+    assert.ok(front(b.text()).includes('>' + result.risk_level + '</span>'));
+  }
   for (const level of ['low', 'medium', 'high', 'unknown']) {
     const b = boot();
     assert.equal(b.requests.length, 0);
