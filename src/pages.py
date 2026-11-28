@@ -496,7 +496,7 @@ request examples, response fields and limits.</p>
 _CHECK_CSS = """
  #check{display:grid;gap:.55rem;background:var(--panel);border:1px solid var(--line);
    border-radius:8px;padding:1.25rem}
- #check input,#check select,#check button{width:100%;min-width:0;min-height:44px;
+ #check input,#check select,#check button{min-width:0;min-height:44px;
    padding:.65rem .8rem;border:1px solid #58716a;border-radius:5px;
    color:var(--txt);background:var(--bg);font:inherit}
  #check label{font-weight:600}
