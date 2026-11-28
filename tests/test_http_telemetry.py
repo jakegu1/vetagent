@@ -390,6 +390,17 @@ def test_a_caller_can_name_itself_on_every_request():
           tail != "run();", "the script ends by calling run() on page load")
 
 
+def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
+    import json
+    response = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/honeypot-check")))
+    check("online checker returns HTML", response.status == 200, str(response.status))
+    runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
+    result = subprocess.run(["node", runner], input=json.dumps(
+        {"html": response.body, "surface": "honeypot-check"}), capture_output=True, text=True)
+    check("online checker renders the actual API levels, network scope and next step",
+          result.returncode == 0, result.stderr)
+
+
 def test_landing_trial_runs_the_served_script_with_request_scope():
     """Replay the actual page, not a rewritten copy of its request logic."""
     import json
@@ -815,7 +826,7 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
     import struct
     w = entry.Default()
     sitemap = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev/sitemap.xml"))).body or ""
-    for path in ("/api", "/unknown", "/method"):
+    for path in ("/api", "/unknown", "/method", "/honeypot-check"):
         r = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev" + path)))
         body = r.body or ""
         check("%s returns 200 HTML" % path, r.status == 200
