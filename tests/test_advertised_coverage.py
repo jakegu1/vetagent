@@ -42,8 +42,10 @@ from html.parser import HTMLParser
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bench"))
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import scorecard  # noqa: E402
+import assessment_ui  # noqa: E402
 
 _PASSED = 0
 _FAILURES = []
@@ -73,6 +75,7 @@ SURFACES = [
     "src/landing.html",    # the homepage, its meta description and its structured data
 ]
 NOT_A_SURFACE = {
+    "src/assessment_ui.py": "shared browser code scanned in the assembled homepage below",
     "src/risk.py": "the engine itself; its strings are gap reasons, not advertising",
     "src/liquidity_comparison.py": "pure comparison logic; strings are data status/reason codes, not capability claims",
     "src/known_address_balances.py": "fixed-block RPC reading and data status codes",
@@ -320,7 +323,10 @@ def flat(text):
 
 def read(rel):
     with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-        return f.read()
+        text = f.read()
+    if rel == "src/landing.html":
+        return assessment_ui.render_landing(text, "vetagent-landing-demo")
+    return text
 
 
 class _LandingDemo(HTMLParser):

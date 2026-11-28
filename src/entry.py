@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlparse, urlsplit
 
 from workers import Response, WorkerEntrypoint
 
+import assessment_ui
 import mcp_server
 import og_image
 import pages
@@ -37,6 +38,7 @@ _GLAMA_CLAIM = (
 # Pages an engine should index. Every URL here must resolve;
 # tests/test_http_telemetry.py fetches each one.
 _SITEMAP_URLS = ("https://vetagent.dev/", "https://vetagent.dev/api",
+                 "https://vetagent.dev/honeypot-check",
                  "https://vetagent.dev/tools/find-new-hot-pools",
                  "https://vetagent.dev/unknown", "https://vetagent.dev/method",
                  "https://vetagent.dev/llms.txt", "https://vetagent.dev/llms-full.txt",
@@ -53,6 +55,7 @@ _ROBOTS_TXT = ("User-agent: *\n"
 def _llms_full():
     """llms.txt plus every tool's full contract, read from the live tool list so it cannot drift."""
     out = [_LLMS_TXT, "", "## Reference pages", "",
+           "https://vetagent.dev/honeypot-check  a free honeypot check for one token address",
            "https://vetagent.dev/api      how to call it over MCP or HTTP, and every field",
            "https://vetagent.dev/tools/find-new-hot-pools   how to shortlist trending pools and check a token on the requested network",
            "https://vetagent.dev/unknown  what unknown means, and when to retry or abstain",
@@ -812,7 +815,7 @@ class Default(WorkerEntrypoint):
                     # `X-MCP-Client` tag shipped keeps arriving as an anonymous browser,
                     # which is the one bucket the usage gate cannot attribute. Correctness
                     # of the measurement beats one round trip on a 19 KiB page.
-                    return Response(f.read(),
+                    return Response(assessment_ui.render_landing(f.read(), LANDING_CLIENT),
                                     headers={"content-type": "text/html",
                                              "cache-control": "no-cache"},
                                     status=200)
