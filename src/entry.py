@@ -37,6 +37,7 @@ _GLAMA_CLAIM = (
 # Pages an engine should index. Every URL here must resolve;
 # tests/test_http_telemetry.py fetches each one.
 _SITEMAP_URLS = ("https://vetagent.dev/", "https://vetagent.dev/api",
+                 "https://vetagent.dev/tools/find-new-hot-pools",
                  "https://vetagent.dev/unknown", "https://vetagent.dev/method",
                  "https://vetagent.dev/llms.txt", "https://vetagent.dev/llms-full.txt",
                  "https://vetagent.dev/privacy", "https://vetagent.dev/terms")
@@ -53,6 +54,7 @@ def _llms_full():
     """llms.txt plus every tool's full contract, read from the live tool list so it cannot drift."""
     out = [_LLMS_TXT, "", "## Reference pages", "",
            "https://vetagent.dev/api      how to call it over MCP or HTTP, and every field",
+           "https://vetagent.dev/tools/find-new-hot-pools   how to shortlist trending pools and check a token on the requested network",
            "https://vetagent.dev/unknown  what unknown means, and when to retry or abstain",
            "https://vetagent.dev/method   how accuracy is measured, including the worst numbers",
            "", "## Tool reference (generated from the server's tools/list)", ""]
