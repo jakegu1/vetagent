@@ -373,8 +373,7 @@ def test_a_caller_can_name_itself_on_every_request():
     check("the header is allowed cross-origin, or a browser blocks the caller trying",
           "x-mcp-client" in entry._CORS["access-control-allow-headers"])
 
-    landing = io.open(os.path.join(ROOT, "src", "landing.html"),
-                      encoding="utf-8").read()
+    landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     check("our own demo button sends it, so browser clicks stop hiding in 'mozilla'",
           "X-MCP-Client" in landing and "vetagent-landing-demo" in landing)
     # The page used to call run() on load, so every visit -- crawlers that execute JS
