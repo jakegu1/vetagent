@@ -1,8 +1,12 @@
 """The two browser entry points share the same assessment request and result renderer."""
 
 
-def script_for(client):
-    return _SCRIPT.replace("__MCP_CLIENT__", client)
+def script_for(client, *, include_unknown_recommendation=False):
+    # The homepage has its own registered presentation of unknown. The checker
+    # also shows the engine's recommendation alongside the actionable gap summary.
+    hide_recommendation = "!v.recommendation" if include_unknown_recommendation else "v.risk_level === 'unknown'"
+    return (_SCRIPT.replace("__MCP_CLIENT__", client)
+            .replace("__HIDE_RECOMMENDATION__", hide_recommendation))
 
 
 def render_landing(template, client):
@@ -202,7 +206,7 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
         '<span class="vmeta">' + (differentScope && actual ? 'Risk on ' + esc(actual) + ' · ' : '') +
         (v.risk_level === 'unknown' ? '' : 'score ' + esc(v.risk_score) + '/100 · ') + 'confidence ' +
         esc(v.confidence) + '</span></div>' + summary + sigs +
-        (v.risk_level === 'unknown' ? '' : '<div class="rec">' + esc(v.recommendation) + '</div>') + details);
+        (__HIDE_RECOMMENDATION__ ? '' : '<div class="rec">' + esc(v.recommendation) + '</div>') + details);
     }).catch(function (e) {
       if (request !== latestRequest) { return; }
       btn.disabled = false;

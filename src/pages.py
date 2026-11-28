@@ -531,7 +531,8 @@ CHECK_HTML = _page(
     "/honeypot-check", "Free token honeypot checker | VetAgent",
     "Check a token address for sell restrictions and liquidity. See the assessed network, "
     "risk level and missing evidence. Free, no signup.",
-    _CHECK_BODY + _CHECK_INIT + assessment_ui.script_for("vetagent-check-page") + "\n})();\n</script>",
+    _CHECK_BODY + _CHECK_INIT + assessment_ui.script_for(
+        "vetagent-check-page", include_unknown_recommendation=True) + "\n})();\n</script>",
     """{"@context":"https://schema.org","@type":"WebApplication","name":"VetAgent token honeypot checker",
     "url":"https://vetagent.dev/honeypot-check","applicationCategory":"FinanceApplication",
     "operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}""",
