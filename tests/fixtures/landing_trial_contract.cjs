@@ -402,9 +402,10 @@ async function checkStandalone() {
     for (const text of ['Selected network: polygon', 'Assessment network: base',
       'Risk on base', 'does not establish an assessment on the selected network',
       'DexScreener returned no pools for polygon.']) assert.ok(shown.includes(text), text);
+    assert.ok(shown.includes(value.recommendation), 'engine recommendation for ' + level);
     if (level === 'unknown') {
       assert.ok(shown.includes('Keep automated actions paused'));
-      assert.ok(!shown.includes('score 42') && !shown.includes(value.recommendation));
+      assert.ok(!shown.includes('score 42'));
     } else {
       assert.ok(shown.includes(value.recommendation) && shown.includes('score 42'));
     }
