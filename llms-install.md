@@ -56,10 +56,8 @@ object and save. A fresh settings file looks like this:
 }
 ```
 
-Cline CLI users can add the same connection with
-`cline mcp add --type http vetagent https://vetagent.dev/mcp`. The CLI writes
-`streamableHttp` into the settings file. An SSE connection to this endpoint returns
-HTTP 405.
+If Cline reports HTTP 405 while connecting, check that the type is
+`streamableHttp`. An SSE connection to this endpoint returns HTTP 405.
 
 In Cline's **MCP Servers** view, expand **vetagent**. Check that
 `assess_token_risk`, `get_token_liquidity`, and `find_new_hot_pools` appear. To
