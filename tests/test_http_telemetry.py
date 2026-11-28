@@ -882,6 +882,10 @@ def test_discovery_guide_and_its_runnable_example():
     expected = set(tool["inputSchema"]["properties"]) | set(tool["outputSchema"]["properties"]) | set(rows)
     fields = re.findall(r"<th scope=\"row\"><code>([^<]+)</code></th>", body)
     check("field tables match only the discovery tool's published contract", set(fields) == expected)
+    raw = re.search(r'<pre><code class="language-json">(.*?)</code></pre>', body, re.S)
+    check("nested fields and constraints match the actual discovery tool declaration",
+          raw is not None and json.loads(html.unescape(raw.group(1))) == {
+              key: tool[key] for key in ("name", "inputSchema", "outputSchema")})
     matched = re.search(r'<pre><code class="language-python">(.*?)</code></pre>', body, re.S)
     check("includes a runnable Python example", matched is not None)
     if not matched:

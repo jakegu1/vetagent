@@ -10,6 +10,7 @@ checked by tests/test_published_numbers.py, like every other surface. The oracle
 benchmark is not named here: src/ must never contain its name (DECISIONS B2).
 """
 
+import json
 from html import escape
 
 from mcp_server import TOOLS
@@ -542,8 +543,9 @@ trending pools and sends the first row's token and network unchanged to
 <pre><code class="language-python">%s</code></pre>
 <p>Consider pool age, current liquidity and 24-hour volume together. Missing values
 leave those observations unknown. A trending entry cannot establish sustained funding
-or whether a holder can sell. The next call assesses the token and can select another
-pool. Verify <code>evidence.chain_searched</code> before using its answer for the
+or whether a holder can sell. <code>pool_id</code> identifies the discovered venue.
+The next call uses the token address in <code>assessment_args</code> and can select
+another pool. Verify <code>evidence.chain_searched</code> before using its answer for the
 requested network. Even when the network matches, the verdict alone cannot establish
 whether the discovered pool was tested. No sell test
 runs on Solana. If the verdict is <a href="/unknown">unknown</a>, keep
@@ -553,12 +555,16 @@ automated action paused.</p>
 <details><summary>Request fields</summary>%s</details>
 <details><summary>Response fields</summary>%s</details>
 <details><summary>Fields in each pool row</summary>%s</details>
+<details><summary>Full input and output JSON schemas</summary>
+<pre><code class="language-json">%s</code></pre></details>
 <p>See the <a href="/api">API integration guide</a> for client setup and
 <a href="/method">the assessment method</a> for the limits of the follow-up check.</p>
 </article>
 """ % (escape(_DISCOVERY_EXAMPLE), _discovery_fields(_DISCOVERY_TOOL["inputSchema"]),
        _discovery_fields(_DISCOVERY_RESULT),
-       _discovery_fields(_DISCOVERY_RESULT["properties"]["pools"]["items"]))
+       _discovery_fields(_DISCOVERY_RESULT["properties"]["pools"]["items"]),
+       escape(json.dumps({key: _DISCOVERY_TOOL[key] for key in
+                          ("name", "inputSchema", "outputSchema")}, indent=2)))
 
 DISCOVERY_HTML = _page(
     "/tools/find-new-hot-pools", "Find trending Solana pools with MCP - VetAgent",
