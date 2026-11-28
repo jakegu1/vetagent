@@ -39,6 +39,32 @@ Add this to your project's `.cursor/mcp.json`, merging with existing servers:
 }
 ```
 
+### Cline
+
+Open **MCP Servers** in the Cline extension for VS Code, choose **Configure**, then
+**Configure MCP Servers**. Add `vetagent` inside the existing `mcpServers`
+object and save. A fresh settings file looks like this:
+
+```json
+{
+  "mcpServers": {
+    "vetagent": {
+      "type": "streamableHttp",
+      "url": "https://vetagent.dev/mcp"
+    }
+  }
+}
+```
+
+If Cline reports HTTP 405 while connecting, check that the type is
+`streamableHttp`. An SSE connection to this endpoint returns HTTP 405.
+
+In Cline's **MCP Servers** view, expand **vetagent**. Check that
+`assess_token_risk`, `get_token_liquidity`, and `find_new_hot_pools` appear. To
+try a read-only call, ask Cline to run `get_token_liquidity` for Ethereum WETH,
+address `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2`, with
+`chain_hint` set to `ethereum`. Data availability varies by market.
+
 ### Plain HTTP
 
 The same engine answers without an MCP client. Include the chain when you know it:
