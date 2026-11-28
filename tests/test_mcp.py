@@ -67,8 +67,12 @@ def test_jsonrpc_envelope():
     check("id echoed back unchanged", r.get("id") == 1, str(r.get("id")))
     check("result present", "result" in r, str(r.keys()))
     check("no error", "error" not in r, "")
-    check("serverInfo complete",
-          r["result"]["serverInfo"]["name"] == "vetagent", str(r["result"].get("serverInfo")))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "docs", "server.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    check("serverInfo identifies the release in the registry manifest",
+          r["result"]["serverInfo"] == {"name": "vetagent", "version": manifest["version"]},
+          str(r["result"].get("serverInfo")))
 
 
 def test_errors_are_top_level():

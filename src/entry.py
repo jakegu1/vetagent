@@ -827,7 +827,7 @@ class Default(WorkerEntrypoint):
 
         if path == "/health":
             return _json_response({"status": "ok", "service": "vetagent",
-                                   "version": "0.2.0", "mcp_tools": len(mcp_server.TOOLS)})
+                                   "version": mcp_server.SERVER_VERSION, "mcp_tools": len(mcp_server.TOOLS)})
 
         if path == "/privacy":
             return Response(_PRIVACY_HTML, headers={"content-type": "text/html"}, status=200)

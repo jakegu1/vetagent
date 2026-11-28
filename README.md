@@ -39,6 +39,8 @@ Using it, or think it got a token wrong? **hello@vetagent.dev** — or open an i
 Nothing to install. It is a remote server: no package, no container, no API key, no
 signup. Add one URL.
 
+For Cline, follow the [Cline installation and connection check](llms-install.md#cline).
+
 ### Claude Code
 
 ```bash
