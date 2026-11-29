@@ -5201,6 +5201,33 @@ def test_t125_exact_market_keeps_the_confirmed_venue_at_every_estimate_status():
                   auto.get("best_pair_dex") == venue[:24] + "...")
 
 
+def test_t125_conflicting_zero_and_positive_rows_cannot_claim_a_drain():
+    token, row = _t124_rows()
+    positive, zero = row("91", 25_080), row("91", 0)
+    ref = {"chain": "base", "source": "dexscreener", "pool_id": positive["pairAddress"], "dex": "uniswap"}
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    at = [1796000000]
+    routes = {url: (200, {"pairs": [positive]})}
+    with _t118_market_cache(at, {}, routes) as (calls, _):
+        prior = _t118_recheck(token, "base", [])["comparison_context"]
+        for observations in ([zero, positive], [positive, zero]):
+            at[0] += 70
+            routes[url] = (200, {"pairs": observations})
+            reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref, "comparison_context": prior}))
+            check("T125 conflicting zero and positive estimates preserve the baseline in either row order",
+                  reply["status"] == "unavailable" and reply.get("liquidity_usd") is None
+                  and reply["market_selection"].get("reason") == "identity_unconfirmed"
+                  and "change_usd" not in reply["comparison"] and reply["comparison_context"] == prior, str(reply))
+        at[0] += 70
+        routes[url] = (200, {"pairs": [zero]})
+        drained = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            {"address": token, "market_ref": ref, "comparison_context": prior}))
+        check("T125 unambiguous provider zero remains comparable after the conflict",
+              drained["status"] == "drained" and drained["liquidity_usd"] == 0
+              and drained["comparison"].get("change_usd") == -25_080 and calls == [url] * 4, str(drained))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
