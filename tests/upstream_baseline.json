@@ -1,5 +1,5 @@
 {
- "engine_paths": 146,
+ "engine_paths": 150,
  "measured_utc": "2026-11-16T16:22:33Z",
  "rule": {
   "min_for_share": 8,
@@ -430,6 +430,34 @@
      "value": 0.875
     },
     "data.[].relationships.base_token.data.id": {
+     "key": 0.875,
+     "types": [
+      "str"
+     ],
+     "value": 0.875
+    },
+    "data.[].relationships.dex": {
+     "key": 0.875,
+     "types": [
+      "dict"
+     ],
+     "value": 0.875
+    },
+    "data.[].relationships.dex.data": {
+     "key": 0.875,
+     "types": [
+      "dict"
+     ],
+     "value": 0.875
+    },
+    "data.[].relationships.dex.data.id": {
+     "key": 0.875,
+     "types": [
+      "str"
+     ],
+     "value": 0.875
+    },
+    "data.[].relationships.dex.data.type": {
      "key": 0.875,
      "types": [
       "str"
