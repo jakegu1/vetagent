@@ -232,6 +232,17 @@ const cases = {
     assert.match(aggregate, /USD liquidity estimate/);
     assert.doesNotMatch(aggregate, /Selected pool ID|provider reported a USD liquidity estimate of zero for the displayed pool/);
   },
+  async 'the BSC zero assessment explains the 404 and the observed market without contradicting either'() {
+    const answer = controls.t121_no_simulation;
+    const html = front((await render(answer)).text());
+    assert.match(html, /high/);
+    assert.match(html, /score 70/);
+    assert.ok(html.includes('0x9977a5FAfbDAa7c76f6398d26EA41720353bc703'));
+    assert.match(html, /Selected pool liquidity estimate: \$0 from dexscreener/);
+    assert.match(html, /Honeypot\.is has no record/);
+    assert.match(html, /USD liquidity estimates in the assessed market scope are zero/);
+    assert.doesNotMatch(html, /Nothing about this token can be verified|No market data source could price it|Every legitimate token clears|No simulator has traded this token/);
+  },
   async 'retry timing comes from the result and mixed gaps do not promise recovery'() {
     for (const name of ['outage', 'mixed']) {
       const value = clone(controls[name]); value.retry_after_seconds = 17;

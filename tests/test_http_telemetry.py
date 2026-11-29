@@ -430,6 +430,7 @@ def test_landing_trial_runs_the_served_script_with_request_scope():
     controls["t114_outage"] = asyncio.run(_t114_assessment("MCP", 429, verbose=False))[0]
     controls["t121_zero"], _, _ = _t121_zero_assessment()
     controls["t121_aggregate"], _, _ = _t121_zero_assessment("two pools")
+    controls["t121_no_simulation"], _, _ = _t121_zero_assessment("no simulation")
     landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
     result = subprocess.run(["node", runner], input=json.dumps({"html": landing, "recorded": recorded,

@@ -1497,7 +1497,9 @@ def test_the_escalation_must_know_where_it_looked():
                       "txns": {"h24": {"buys": 0, "sells": 0}},
                       "pairCreatedAt": 1589841515000}]
     seen = assess(drained_pairs)
-    check("pools we saw settle the chain even if none can be priced", escalated(seen),
+    check("the observed zero pools settle the chain and keep their own escalation reason",
+          not escalated(seen) and any(s["category"] == "no_liquidity" and s["severity"] == "critical"
+              and s["name"] == "Zero USD estimate and unverified sellability" for s in seen["signals"]),
           "%s -- %s" % (seen["risk_level"], [x["name"] for x in seen["signals"]]))
 
     # -- 5. And the caller is told which chain the answer is about. ----------

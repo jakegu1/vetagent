@@ -4739,7 +4739,13 @@ def _t121_zero_assessment(kind="matched", *, verbose=False, interface="mcp"):
     with fixtures._t091_runtime(chain, hp_body=sim, hp_status=404 if kind == "no simulation" else 200) as state:
         row = state["market"]["pairs"][0]
         row["liquidity"] = {"usd": 0, "base": 15, "quote": 35}
-        if kind == "two pools":
+        if kind == "no simulation":
+            # Public token and pool identities from the BSC regression, with fixture reserves.
+            state["address"] = row["baseToken"]["address"] = "0x966ee5ba890f7138b00f1db2ac22b9f4ff6fcdc8"
+            pool = row["pairAddress"] = "0x9977a5FAfbDAa7c76f6398d26EA41720353bc703"
+            row["dexId"] = "pancakeswap"
+            row["quoteToken"] = {"address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "symbol": "WBNB"}
+        elif kind == "two pools":
             state["market"]["pairs"].append(dict(row, pairAddress=other))
         elif kind == "reserve-capped":
             row["liquidity"] = {"usd": 100, "base": 0, "quote": 0}
@@ -4807,6 +4813,31 @@ def test_t121_zero_estimate_stays_high_and_attributes_only_verified_pool_evidenc
     mcp, _, _ = _t121_zero_assessment()
     check("T121 compact MCP and REST give the same pool-specific zero and urgency",
           rest == mcp, str((rest, mcp)))
+
+
+def test_t121_bsc_zero_with_no_simulator_record_preserves_the_scoped_warning():
+    for verbose in (False, True):
+        report, requests, pool = _t121_zero_assessment("no simulation", verbose=verbose)
+        signals = {signal["category"]: signal for signal in report["signals"]}
+        evidence = report["evidence"]
+        check("T121 BSC provider zero and sellability gap retain the existing high-risk result",
+              report["risk_level"] == "high" and report["risk_score"] == 70
+              and evidence.get("pool_link") == "unknown"
+              and (evidence.get("best_pair") or {}).get("pool_id") == pool
+              and "Do not proceed without review." in report["recommendation"], str(report))
+        check("T121 BSC 404 is attributed to Honeypot.is and preserves the original gap",
+              signals["sellability"]["name"] == "Honeypot.is has no record"
+              and "Honeypot.is" in signals["sellability"]["message"]
+              and signals["sellability"]["severity"] == "warn"
+              and evidence["data_gaps"] == [{"source": "honeypot.is", "dimension": "sellability",
+                  "reason": "about the token: the sell simulator has no record of this token"}]
+              and len([url for kind, url in requests if kind == "sell" and url.endswith("&chainID=56")]) == 1,
+              str((signals, evidence.get("data_gaps"), requests)))
+        check("T121 BSC escalation acknowledges the zero estimate and the unverified sellability",
+              signals["no_liquidity"]["name"] == "Zero USD estimate and unverified sellability"
+              and signals["no_liquidity"]["severity"] == "critical"
+              and "in the assessed market scope are zero" in signals["no_liquidity"]["message"]
+              and "Sellability remains unverified" in signals["no_liquidity"]["message"], str(signals))
 
 
 def main():
