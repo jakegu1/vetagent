@@ -487,6 +487,17 @@ def test_landing_liquidity_recheck_roundtrips_actual_mcp_results_in_the_served_s
         for index, (market, status, amount) in enumerate(((first, "ok", 19952), (second, "unpriced", None),
                                                         (first, "unpriced", None), (first, "ok", 23265)))
     ]
+    activity_start = dict(balancer_readings[0], trade_activity={"trades_last_1h": 4, "trades_prior_5h": 0})
+    activity_end = dict(activity_start, source="coingecko", best_pair_dex="geckoterminal",
+                        best_pair_address="0x" + "ac" * 32, liquidity_usd=1207330,
+                        checked_at="2026-11-28T03:04:00Z", market_retrieved_at="2026-11-28T03:04:00Z",
+                        liquidity_reserve_check="not_checkable",
+                        trade_activity={"trades_last_1h": 11, "trades_prior_5h": 17})
+    activity_end.pop("best_pair_market_id")
+    activity_stale = dict(activity_end, checked_at="2026-11-28T03:06:00Z",
+                          served_stale=[{"source": "api.coingecko.com", "age_seconds": 120}])
+    activity_zero = dict(readings[0], liquidity_usd=19930100, liquidity_reserve_check="not_checkable",
+                         trade_activity={"trades_last_1h": 0, "trades_prior_5h": 0})
     limited = asyncio.run(_t115_liquidity("MCP", "chain rate limited"))[0]
     landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     runner = os.path.join(ROOT, "tests", "fixtures", "liquidity_recheck_contract.cjs")
@@ -496,6 +507,7 @@ def test_landing_liquidity_recheck_roundtrips_actual_mcp_results_in_the_served_s
                             "balancer_unpriced_replies": replay([dict(balancer_readings[0], status="unpriced",
                                 liquidity_usd=None), *balancer_readings[1:3]]),
                             "balancer_recovery_replies": replay([balancer_readings[i] for i in (0, 2, 3)]),
+                            "activity_replies": replay([activity_start, activity_end, activity_stale, activity_zero]),
                             "limited_reply": {"result": {"structuredContent": limited}}}),
                             encoding="utf-8", capture_output=True, timeout=30)
     print(result.stdout)

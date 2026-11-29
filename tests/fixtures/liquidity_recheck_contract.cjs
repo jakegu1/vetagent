@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {html, replies, precision_replies: precisionReplies, limited_reply: limitedReply,
   curve_replies: curveReplies, balancer_replies: balancerReplies,
-  balancer_unpriced_replies: balancerUnpricedReplies, balancer_recovery_replies: balancerRecoveryReplies} =
+  balancer_unpriced_replies: balancerUnpricedReplies, balancer_recovery_replies: balancerRecoveryReplies,
+  activity_replies: activityReplies} =
   JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -58,6 +59,58 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'trade windows belong to the returned market and stale activity is explicitly cached'() {
+    const b = boot(), [a, next, stale] = activityReplies;
+    b.nodes.addr.value = a.result.structuredContent.address;
+    b.nodes.chain.value = 'ethereum'; b.nodes.chain.fire('change');
+    b.click(false).resolve(a); await tick();
+    assert.match(b.text(), /total trades for this market \(buys \+ sells\)/i);
+    assert.match(b.text(), /non-overlapping windows/i);
+    assert.match(b.text(), /Last 1 hour: 4/);
+    assert.match(b.text(), /Prior 5 hours: 0/);
+    assert.doesNotMatch(b.text(), /reserve amounts (?:were )?(?:not )?checked/i);
+    const before = b.click(false);
+    assert.deepEqual(before.body.params.arguments.comparison_context, a.result.structuredContent.comparison_context);
+    before.resolve(next); await tick();
+    assert.match(b.text(), /Current estimate: \$1,207,330/);
+    assert.match(b.text(), /Selected market changed/);
+    assert.match(b.text(), /total trades for this pool \(buys \+ sells\)/i);
+    assert.match(b.text(), /Last 1 hour: 11/);
+    assert.match(b.text(), /Prior 5 hours: 17/);
+    assert.match(b.text(), /Provider estimate\. Pool reserve amounts were not checked\./);
+    assert.doesNotMatch(b.text(), /Last 1 hour: 4/);
+    b.click(false).resolve(stale); await tick();
+    assert.match(b.text(), /at the cached observation/i);
+    assert.match(b.text(), /Last 1 hour: 11/);
+    assert.match(b.text(), /Cached fallback is stale/);
+    assert.equal(b.requests.length, 3);
+  },
+  async 'two real zero counts stay zero on the returned network and malformed fields never supply zero'() {
+    const b = boot(), reply = plain(activityReplies[3]), row = reply.result.structuredContent;
+    b.nodes.addr.value = row.address;
+    b.nodes.chain.value = 'ethereum'; b.nodes.chain.fire('change');
+    row.network_selection = {status: 'different', requested_chain: 'ethereum', returned_chain: 'base'};
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /Market data below is for base/);
+    assert.match(b.text(), /Estimate on base: \$19,930,100/);
+    assert.match(b.text(), /Last 1 hour: 0/);
+    assert.match(b.text(), /Prior 5 hours: 0/);
+    assert.match(b.text(), /Pool reserve amounts were not checked/);
+    assert.match(b.text(), /No liquidity change calculated for ethereum/);
+    row.trade_activity = {trades_last_1h: 0, trades_prior_5h: '0'};
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /Last 1 hour: 0/);
+    assert.match(b.text(), /Prior 5 hours: Unavailable/);
+    row.trade_activity = {trades_last_1h: -1, trades_prior_5h: 1.5};
+    row.status = 'unpriced'; row.liquidity_usd = null;
+    b.click(false).resolve(reply); await tick();
+    assert.doesNotMatch(b.text(), /Last 1 hour|Prior 5 hours|Pool reserve amounts/);
+    delete row.trade_activity;
+    row.status = 'ok'; row.liquidity_usd = 19930100;
+    row.liquidity_reserve_check = 'other';
+    b.click(false).resolve(reply); await tick();
+    assert.doesNotMatch(b.text(), /Last 1 hour|Prior 5 hours|Pool reserve amounts/);
+  },
   async 'eight unrelated estimates leave room for the latest unpriced market and reload target'() {
     const old = replies[0].result.structuredContent.comparison_context[0];
     const filled = Array.from({length: 8}, (_, i) => ({...old,
