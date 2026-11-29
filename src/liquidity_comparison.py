@@ -315,6 +315,8 @@ def with_context(current, context, *, requested):
                 if latest_match:
                     row, result = latest_match
                     comparison["reason"] = "no_previous_usd_observation" if _unpriced_market(row) else result["reason"]
+                elif (current.get("market_selection") or {}).get("status") == "matched":
+                    comparison["reason"] = "no_previous_observation"
         elif same_target:
             comparison["reason"] = "invalid_order"
         nonprior = len(same_target) - len(prior)

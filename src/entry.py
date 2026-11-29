@@ -114,7 +114,7 @@ assess_token_risk(address, chain_hint?, verbose?)
   when matching identities are available; otherwise the reported share may include pools.
   This check is unavailable on EVM.
 
-get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?)
+get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?, market_ref?)
   Price, 24h volume, pair count and chains for the primary trading pair.
   On request, known_address_balances reports the selected pool and canonical zero/dead
   address balances at one checked block on Ethereum, BSC and Base.
@@ -952,14 +952,20 @@ class Default(WorkerEntrypoint):
 
             if path.startswith("/liquidity/"):
                 tool = "get_token_liquidity"
+                chain = query.get("chain_hint") or query.get("chain")
                 options = ({"include_known_address_balances": True}
                            if _truthy(query.get("include_known_address_balances")) else {})
                 if _truthy(query.get("include_other_markets")):
                     options["include_other_markets"] = True
+                ref_fields = {"market_source": "source", "pool_id": "pool_id", "market_id": "market_id",
+                              "market_dex": "dex"}
+                ref = {field: query[param] for param, field in ref_fields.items() if param in query}
+                if ref:
+                    ref["chain"] = risk._canonical_chain(chain)
+                    options["market_ref"] = ref
                 return _json_response(self._record_http(
                     request, "get_token_liquidity", await risk.liquidity(
-                        path[len("/liquidity/"):],
-                        query.get("chain_hint") or query.get("chain"), **options)))
+                        path[len("/liquidity/"):], chain, **options)))
 
             if path == "/new-pools":
                 tool = "find_new_hot_pools"

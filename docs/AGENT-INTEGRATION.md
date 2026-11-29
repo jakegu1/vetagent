@@ -401,6 +401,19 @@ including when it is the quote asset. Retrieval time and stale-cache status appl
 row's own listing. Each estimate and its trade counts describe that market alone.
 Continue to pass `comparison_context` unchanged for historical rechecks of selected markets.
 
+Use `market_ref` to recheck one of these markets. Pass its returned `chain`, `source`,
+and either the full `pool_id` or the full `market_id` with its `dex`. Include the
+reported `dex` for a pool when you want the venue checked too. A supplied `chain_hint`
+must agree with the market's chain. In REST, use the existing `chain` or `chain_hint`
+parameter with `market_source`, `pool_id` or `market_id`, and `market_dex` as applicable.
+
+`market_selection.status` is `matched` when the normal listing confirms the same
+market, including a confirmed market that now lacks a usable estimate. An
+`unavailable` selection carries a reason and leaves the prior market baseline
+available for a future recheck. The lookup can match eligible markets beyond the
+two displayed alternatives. It uses the existing listings and can return
+`market_not_observed` even when the provider has the pool elsewhere.
+
 Set `include_known_address_balances: true` in MCP, or add
 `include_known_address_balances=true` to `GET /liquidity/{address}`.
 The separate `known_address_balances` result describes balances reported by

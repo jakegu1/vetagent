@@ -405,6 +405,7 @@
 
   function setPreset(address, chain) {
     clearKnownAddressBalances();
+    clearMarketSelection();
     input.value = address; network.value = chain;
     presetAddress = address; networkChosen = false;
   }
@@ -423,10 +424,12 @@
   input.addEventListener('input', function () {
     selectedNetwork();
     clearKnownAddressBalances();
+    clearMarketSelection();
   });
   network.addEventListener('change', function () {
     networkChosen = true; presetAddress = null;
     clearKnownAddressBalances();
+    clearMarketSelection();
   });
   // Native same-value confirmation has detail=0; the pointer's opening click has detail=1.
   // Confirmation does not emit change. Tab focus and Escape do not confirm a choice.
@@ -451,6 +454,7 @@
   var knownAddressOption = document.getElementById('include-known-address-balances');
   var liquidityRequest = 0;
   var knownAddressActive = false;
+  var activeMarket = null, marketChoices = [];
   var historyKey = 'vetagent.liquidity.v1';
   var firstAddress = input.value, firstNetwork = network.value;
   var observations = [], historyLoaded = false, storageNotice = '';
@@ -582,6 +586,15 @@
     liquidityOutput.classList.add('show');
   }
 
+  function clearMarketSelection() {
+    if (!activeMarket && !marketChoices.length) { return; }
+    activeMarket = null;
+    marketChoices = [];
+    ++liquidityRequest;
+    liquidityButton.disabled = false;
+    liquidityOutput.innerHTML = '';
+  }
+
   function sameAddress(row, address) {
     return row.best_pair_chain === 'solana' ? row.address === address :
       /^0x[0-9a-fA-F]{40}$/.test(address) && row.address.toLowerCase() === address.toLowerCase();
@@ -631,7 +644,7 @@
       (counts[0] || 'Unavailable') + ' · Prior 5 hours: ' + (counts[1] || 'Unavailable') + '</div>';
   }
 
-  function marketComparison(value) {
+  function marketComparison(value, formChain) {
     var comparison = value.market_comparison;
     if (!comparison) { return ''; }
     var panel = '<details class="request-scope"><summary>Compare markets</summary>';
@@ -654,6 +667,10 @@
       if (market.served_stale) { qualifiers.served_stale = true; }
       var price = market.price_usd;
       var priceLabel = Number.isFinite(price) && price > 0 ? '$' + String(price) : 'Unavailable';
+      var ref = {chain: comparison.chain, source: comparison.source};
+      ref[market.market_id ? 'market_id' : 'pool_id'] = market.market_id || market.pool_id;
+      if (market.dex) { ref.dex = market.dex; }
+      var choice = marketChoices.push({ref: ref, address: value.address, formChain: formChain}) - 1;
       return '<div class="rec request-scope"><strong>' +
         (market.role === 'current' ? 'Current market' : 'Other market') + '</strong><br>' + identity +
         '<br>Trading venue: ' + esc(market.dex || 'Not reported') +
@@ -662,7 +679,8 @@
         '<br>Target token price: ' + esc(priceLabel) +
         '<br>Liquidity estimate: ' + esc(usd(market.liquidity_usd)) +
         '<br>Market retrieved by VetAgent: ' + esc(market.market_retrieved_at || 'Unconfirmed') +
-        (market.served_stale ? ' (stale cached fallback)' : '') + liquidityEstimateDetails(qualifiers) + '</div>';
+        (market.served_stale ? ' (stale cached fallback)' : '') + liquidityEstimateDetails(qualifiers) +
+        '<button type="button" data-market-index="' + choice + '">Recheck this market</button></div>';
     }).join('') + '</details>';
   }
 
@@ -676,20 +694,44 @@
     showLiquidity('Saved observations cleared from this page. The next recheck starts a new baseline.');
   });
 
-  liquidityButton.addEventListener('click', function () {
+  liquidityOutput.addEventListener('click', function (event) {
+    var button = event.target.closest('button[data-market-index]');
+    if (button) {
+      var choice = marketChoices[Number(button.dataset.marketIndex)];
+      if (!choice || choice.formChain !== selectedNetwork() ||
+          !sameAddress({address: choice.address, best_pair_chain: choice.ref.chain}, input.value.trim())) { return; }
+      activeMarket = choice.ref;
+      network.value = activeMarket.chain;
+      networkChosen = true; presetAddress = null;
+      recheckLiquidity();
+    } else if (event.target.closest('button[data-market-auto]')) {
+      activeMarket = null;
+      recheckLiquidity();
+    }
+  });
+
+  function recheckLiquidity() {
     var address = input.value.trim();
     if (!address) { return; }
     var chain = selectedNetwork();
+    var ref = activeMarket;
+    marketChoices = [];
     var request = ++liquidityRequest;
     var includeBalances = knownAddressOption.checked === true;
     knownAddressActive = includeBalances;
     loadObservations();
     var submitted = '<div class="request-scope">Submitted address: <code>' + esc(address) +
       '</code><br>Selected network: ' + esc(chain || 'Auto') + '</div>';
+    if (ref) {
+      submitted += '<div class="request-scope">Requested market: <code>' + esc(ref.pool_id || ref.market_id) +
+        '</code><br>Provider: ' + esc(ref.source) + (ref.dex ? ' · Venue: ' + esc(ref.dex) : '') +
+        '<br><button type="button" data-market-auto>Use automatic market</button></div>';
+    }
     var args = {address: address, include_other_markets: true, comparison_context: observations.filter(function (row) {
       return sameAddress(row, address) && (!chain || row.best_pair_chain === chain);
     })};
     if (chain) { args.chain_hint = chain; }
+    if (ref) { args.market_ref = ref; }
     if (includeBalances) { args.include_known_address_balances = true; }
     liquidityButton.disabled = true;
     showLiquidity(submitted + 'Checking liquidity\u2026');
@@ -717,6 +759,16 @@
       var lookup = networkLookupText(selection);
       var networkNotice = differentNetwork ?
         '<strong>Market data below is for ' + esc(returned) + '.</strong> ' : '';
+      if (ref && (value.market_selection || {}).status === 'unavailable') {
+        var marketReasons = {
+          source_changed: 'This lookup returned a different provider.',
+          source_unavailable: 'Market listings were unavailable.',
+          identity_unconfirmed: 'The listing did not verify the complete market identity.',
+          market_not_observed: 'The requested market was not in the returned listings.'
+        };
+        networkNotice = '<strong>Could not confirm the requested market.</strong> ' +
+          esc(marketReasons[value.market_selection.reason] || '');
+      }
       if (lookup) { networkNotice += esc(lookup); }
       if (networkNotice) { networkNotice = '<div class="request-scope">' + networkNotice + '</div>'; }
       var venue = value.best_pair_market_id ?
@@ -784,7 +836,7 @@
       var estimate = '<div>' + estimateLabel + esc(usd(value.liquidity_usd)) + '</div>';
       if (value.status === 'not_found') {
         estimate = '<div>No trading pair was found.</div>';
-      } else if (value.status === 'unpriced' && value.best_pair_market_id && validLiquidityIdentity(value)) {
+      } else if (value.status === 'unpriced' && (ref || value.best_pair_market_id) && validLiquidityIdentity(value)) {
         estimate = '<div>No USD liquidity estimate for this market.</div>';
       } else if (value.status === 'drained') {
         var marketZero = value.best_pair_market_id && validLiquidityIdentity(value);
@@ -795,7 +847,7 @@
       }
       var balances = includeBalances ? knownAddressSummary(value, address, chain, returned) : '';
       showLiquidity(submitted + networkNotice + details + estimate + liquidityEstimateDetails(value) +
-        marketComparison(value) + change + balances +
+        marketComparison(value, chain) + change + balances +
         '<div class="rec">These are USD estimates and reply times; source data may be cached. ' +
         'A difference can reflect valuation and is not a measured reserve flow or executable sell depth. ' +
         'Saved baselines are observations supplied by this browser.</div>');
@@ -804,7 +856,8 @@
       liquidityButton.disabled = false;
       showLiquidity(submitted + '<span class="high">Liquidity request failed: ' + esc(e.message) + '</span>');
     });
-  });
+  }
+  liquidityButton.addEventListener('click', recheckLiquidity);
   loadObservations();
   if (observations.length) {
     var lastObservation = observations.reduce(function (latest, row) {

@@ -5295,6 +5295,17 @@ def _liquidity_market_id(pair, source, address):
     return None
 
 
+def _liquidity_identity(row, source, address):
+    selected_id = row.get("pairAddress") or row.get("pool_id")
+    pool = (row.pool_identity if isinstance(row, _GeckoPool)
+            else _validated_chain_pool_id(selected_id, row.get("chainId")))
+    if pool is not None:
+        return {"best_pair_address": pool}
+    if (market := _liquidity_market_id(row, source, address)) is not None:
+        return {"best_pair_market_id": market}
+    return {}
+
+
 def _market_retrieval(row, reads):
     _, retrieved_at, stale = reads["rows"].get(id(row), (None, None, False))
     if type(retrieved_at) in (int, float):
@@ -5394,6 +5405,64 @@ def _market_comparison(current, pairs, source, target, reads):
             "markets": markets}
 
 
+def _validate_market_ref(ref, address, chain_hint):
+    if (type(ref) is not dict or set(ref) - {"chain", "source", "pool_id", "market_id", "dex"}
+            or ("pool_id" in ref) == ("market_id" in ref)):
+        raise ValueError("market_ref requires chain, source and exactly one complete pool_id or market_id.")
+    chain, source = ref.get("chain"), ref.get("source")
+    if not isinstance(chain, str) or chain not in _KNOWN_CHAINS:
+        raise ValueError("market_ref.chain must be a supported network.")
+    if (chain_hint is not None and (not isinstance(chain_hint, str) or _canonical_chain(chain_hint) != chain)
+            or _market_network_preference(address, chain)[1].get("lookup") == "incompatible_address"):
+        raise ValueError("market_ref must match the token address format and any explicit chain_hint.")
+    if source not in ("dexscreener", "coingecko", "geckoterminal"):
+        raise ValueError("market_ref.source must be a supported market data provider.")
+    dex = ref.get("dex")
+    if "dex" in ref and (not isinstance(dex, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex)):
+        raise ValueError("market_ref.dex must be a complete trading venue ID.")
+    if "pool_id" in ref:
+        if _validated_chain_pool_id(ref["pool_id"], chain) is None:
+            raise ValueError("market_ref.pool_id must be a complete pool ID on the requested network.")
+    else:
+        parts = market_id_parts(ref["market_id"])
+        if (chain != "ethereum" or source != "dexscreener" or dex not in MARKET_ID_VENUES
+                or parts is None or address not in parts[1:]):
+            raise ValueError("market_ref.market_id must identify this token's Ethereum Curve or Balancer market.")
+
+
+def _requested_market(ref, pairs, source, address, reads):
+    if pairs is None:
+        return None, "source_unavailable"
+    if not pairs:
+        return None, "market_not_observed"
+    if source != ref["source"]:
+        return None, "source_changed"
+    chain = ref["chain"]
+    composite = "market_id" in ref
+    identity = ref["market_id"] if composite else ref["pool_id"]
+    identity = identity if chain == "solana" else identity.lower()
+    if source == "dexscreener" and identity in _dex_identity_conflicts(
+            [*pairs, *(row for row, _, _ in reads["rows"].values())], chain):
+        return None, "identity_unconfirmed"
+
+    def matches(value):
+        return isinstance(value, str) and (value if chain == "solana" else value.lower()) == identity
+
+    seen = False
+    for row in pairs:
+        if _canonical_chain(row.get("chainId")) != chain or not _pair_has_token(row, address):
+            continue
+        if matches(row.get("pairAddress")) or (isinstance(row, _GeckoPool) and matches(row.resource_pool)):
+            seen = True
+        base, quote = _market_token_sides(row)
+        if base == quote:
+            continue
+        observed = _liquidity_market_id(row, source, address) if composite else _market_pool_identity(row)
+        if matches(observed) and ("dex" not in ref or _display_dex_id(row) == ref["dex"]):
+            return row, None
+    return None, "identity_unconfirmed" if seen else "market_not_observed"
+
+
 def _identified_drained_pool(pairs, scope, source, address, chain_hint):
     """Attach an identity only to a single, explicitly zero-valued observation."""
     if len(scope) != 1:
@@ -5480,9 +5549,12 @@ async def _known_balance_reading(payload, chain_hint, scoped_chain, market, pair
 
 
 async def liquidity(address, chain_hint=None, *, include_known_address_balances=False,
-                    include_other_markets=False):
+                    include_other_markets=False, market_ref=None):
     """Liquidity snapshot. Same validation and pool-picking logic as assess."""
     address = validate_address(address)
+    if market_ref is not None:
+        _validate_market_ref(market_ref, address, chain_hint)
+        chain_hint = market_ref["chain"]
     _begin_request()
     requested_hint = chain_hint
     chain_hint, selection = _market_network_preference(address, chain_hint)
@@ -5493,8 +5565,12 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     finally:
         _LIQUIDITY_MARKET_READS.reset(tracking)
 
+    market_selection = None
+
     async def finish(payload, scoped_chain=None, market=None):
         result = _disclose_liquidity(payload, selection, scoped_chain)
+        if market_selection is not None:
+            result["market_selection"] = market_selection
         if market is not None:
             retrieved_at, _ = _market_retrieval(market, reads)
             result["market_retrieved_at"] = retrieved_at
@@ -5506,6 +5582,28 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
                 market if result["status"] == "ok" else None, pairs, source, address, reads)
         return result
 
+    if market_ref is not None:
+        best, reason = _requested_market(market_ref, pairs, source, address, reads)
+        market_selection = {"status": "unavailable" if reason else "matched", "requested": market_ref}
+        if reason:
+            market_selection["reason"] = reason
+            return await finish({"address": address, "status": "unavailable",
+                                 "note": "Could not confirm the requested market from this lookup."})
+        if not any(row is best for row in _market_candidates(pairs, chain_hint, address)):
+            identity = _identified_drained_pool(pairs, [best], source, address, chain_hint)
+            if identity:
+                return await finish({"address": address, "status": "drained", "liquidity_usd": 0,
+                                     "pairs_total": len(pairs), **identity,
+                                     "note": "The provider reported a USD liquidity estimate of zero for this market."},
+                                    chain_hint, best)
+            identity = _liquidity_identity(best, source, address)
+            if (dex := _display_dex_id(best, limit=24)) is not None:
+                identity["best_pair_dex"] = dex
+            return await finish({"address": address, "status": "unpriced", "liquidity_usd": None,
+                                 "pairs_total": len(pairs), "best_pair_chain": chain_hint, "source": source,
+                                 "note": "No usable USD liquidity estimate for the requested market.", **identity},
+                                chain_hint, best)
+
     if pairs is None:
         note = ("The address format does not match the requested network. "
                 "No market estimate was available from the general listing."
@@ -5515,7 +5613,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     if not pairs:
         return await finish({"address": address, "status": "not_found", "liquidity_usd": 0, "pairs_total": 0,
                              "note": "No trading pair found for this address."})
-    best = _pick_best(pairs, chain_hint=chain_hint, target=address)
+    if market_ref is None:
+        best = _pick_best(pairs, chain_hint=chain_hint, target=address)
     if best is None:
         # "not_found, liquidity_usd 0, pairs_total 3" -- three statements in one answer
         # that contradict each other, and the tool description tells the model
@@ -5570,13 +5669,7 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     }
     if (dex := _display_dex_id(best, limit=24)) is not None:
         payload["best_pair_dex"] = dex
-    selected_id = best.get("pairAddress") or best.get("pool_id")
-    pool_identity = (best.pool_identity if isinstance(best, _GeckoPool)
-                     else _validated_chain_pool_id(selected_id, best.get("chainId")))
-    if pool_identity is not None:
-        payload["best_pair_address"] = pool_identity
-    elif (market_id := _liquidity_market_id(best, source, address)) is not None:
-        payload["best_pair_market_id"] = market_id
+    payload.update(_liquidity_identity(best, source, address))
     activity = _pool_trade_activity(best.get("txns"))
     if activity is not None:
         payload["trade_activity"] = activity

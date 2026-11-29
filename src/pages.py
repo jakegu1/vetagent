@@ -149,6 +149,12 @@ returned network and what the extra lookup found.</p>
 <code>GET /liquidity/{address}</code>. When available, <code>market_comparison</code>
 lists the current market and up to two alternatives from the same returned network
 and provider. The estimates describe individual markets.</p>
+<p>Recheck a specific listed market by passing <code>market_ref</code> with its
+<code>chain</code>, <code>source</code> and full <code>pool_id</code> or
+<code>market_id</code>. Include the reported <code>dex</code> for a venue check, and
+always for a composite market ID. For REST, use the network parameter with
+<code>market_source</code>, <code>pool_id</code> or <code>market_id</code>, and
+<code>market_dex</code> as applicable. Check <code>market_selection</code> for the outcome.</p>
 <p>To include balances at known addresses, set <code>include_known_address_balances</code>
 to <code>true</code> in <code>get_token_liquidity</code>, or add
 <code>include_known_address_balances=true</code> to <code>GET /liquidity/{address}</code>.

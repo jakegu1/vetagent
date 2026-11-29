@@ -48,6 +48,24 @@ _DEXSCREENER_MARKET_ID = {
     "description": "Full DexScreener Ethereum Curve or Balancer market ID. For market rechecks only.",
 }
 
+_MARKET_REF_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "Exact market from a previous listing. Only this chain, provider and complete identity can match.",
+    "required": ["chain", "source"],
+    "oneOf": [
+        {"required": ["pool_id"], "not": {"required": ["market_id"]}},
+        {"required": ["market_id", "dex"], "not": {"required": ["pool_id"]}},
+    ],
+    "properties": {
+        "chain": {"type": "string"},
+        "source": {"enum": ["dexscreener", "coingecko", "geckoterminal"]},
+        "pool_id": {"type": "string"},
+        "market_id": _DEXSCREENER_MARKET_ID,
+        "dex": {"type": "string", "description": "Venue ID, required for a composite market ID."},
+    },
+}
+
 _COMPARISON_CONTEXT_SCHEMA = {
     "type": "array", "maxItems": 8,
     "description": "Optional client-carried observations, at most 8 and 8192 UTF-8 JSON bytes. "
@@ -474,6 +492,8 @@ TOOLS = [
             "Set include_other_markets to true to show the current market and up to two more "
             "qualified markets from the same provider and returned network, with no additional upstream request. "
             "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
+            "To recheck a particular market, pass market_ref with its chain, source and complete ID. "
+            "The existing listing must confirm the requested market. An unavailable selection never returns a substitute.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -520,6 +540,7 @@ TOOLS = [
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
                 "include_other_markets": {"type": "boolean", "default": False,
                                           "description": "Include up to two other markets from this lookup."},
+                "market_ref": _MARKET_REF_SCHEMA,
                 "include_known_address_balances": {"type": "boolean", "default": False,
                                                    "description": "Opt in to a fixed-block public node read."},
             },
@@ -547,6 +568,15 @@ TOOLS = [
                 "best_pair_market_id": _DEXSCREENER_MARKET_ID,
                 "trade_activity": _TRADE_ACTIVITY_SCHEMA,
                 "market_comparison": _MARKET_COMPARISON_SCHEMA,
+                "market_selection": {
+                    "type": "object", "required": ["status", "requested"],
+                    "properties": {
+                        "status": {"enum": ["matched", "unavailable"]},
+                        "requested": _MARKET_REF_SCHEMA,
+                        "reason": {"enum": ["market_not_observed", "source_unavailable",
+                                            "source_changed", "identity_unconfirmed"]},
+                    },
+                },
                 "known_address_balances": _KNOWN_ADDRESS_BALANCES,
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
                 "comparison": _COMPARISON_SCHEMA,
@@ -865,6 +895,10 @@ async def _call_tool(req_id, params):
                        if args.get("include_known_address_balances") is True else {})
             if args.get("include_other_markets") is True:
                 options["include_other_markets"] = True
+            if "market_ref" in args:
+                if type(args["market_ref"]) is not dict:
+                    raise ValueError("market_ref must be an object.")
+                options["market_ref"] = args["market_ref"]
             result = await risk.liquidity(args.get("address", ""), args.get("chain_hint"), **options)
             result = liquidity_comparison.with_context(result, context, requested="comparison_context" in args)
         elif name == "find_new_hot_pools":
