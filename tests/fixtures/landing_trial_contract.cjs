@@ -218,6 +218,20 @@ const cases = {
     assert.match(shown, /Very little trading/);
     assert.doesNotMatch(shown, /score 78\/100/);
   },
+  async 'a zero estimate preserves high risk and identifies the pool on its own evidence'() {
+    const answer = controls.t121_zero;
+    const html = front((await render(answer)).text());
+    assert.match(html, /high/);
+    assert.match(html, /USD liquidity estimate/);
+    assert.match(html, /Selected pool liquidity estimate: \$0 from dexscreener/);
+    assert.ok(html.includes(answer.evidence.best_pair.pool_id));
+    assert.match(html, /completed simulation in the displayed pool/);
+    assert.match(html, /executable quote for your amount/);
+    assert.doesNotMatch(html, /at any price|No liquidity left in any pool/);
+    const aggregate = front((await render(controls.t121_aggregate)).text());
+    assert.match(aggregate, /USD liquidity estimate/);
+    assert.doesNotMatch(aggregate, /Selected pool ID|provider reported a USD liquidity estimate of zero for the displayed pool/);
+  },
   async 'retry timing comes from the result and mixed gaps do not promise recovery'() {
     for (const name of ['outage', 'mixed']) {
       const value = clone(controls[name]); value.retry_after_seconds = 17;

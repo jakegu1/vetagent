@@ -407,6 +407,7 @@ def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
 def test_landing_trial_runs_the_served_script_with_request_scope():
     """Replay the actual page, not a rewritten copy of its request logic."""
     import json
+    from test_mcp import _t121_zero_assessment
     with open(os.path.join(ROOT, "tests", "fixtures", "homepage_assessment_cases.json"), encoding="utf-8") as handle:
         recorded = json.load(handle)
     gaps = {
@@ -427,6 +428,8 @@ def test_landing_trial_runs_the_served_script_with_request_scope():
              risk._sig("ok", "Observed contract", "Contract observation available", "contract")],
             {"chain_searched": "polygon" if name == "unsupported" else "ethereum"}, missing)
     controls["t114_outage"] = asyncio.run(_t114_assessment("MCP", 429, verbose=False))[0]
+    controls["t121_zero"], _, _ = _t121_zero_assessment()
+    controls["t121_aggregate"], _, _ = _t121_zero_assessment("two pools")
     landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
     result = subprocess.run(["node", runner], input=json.dumps({"html": landing, "recorded": recorded,

@@ -4724,6 +4724,91 @@ def test_t120_balancer_refuses_ambiguous_or_malformed_market_evidence():
           str(comparison))
 
 
+def _t121_zero_assessment(kind="matched", *, verbose=False, interface="mcp"):
+    import test_risk as fixtures
+
+    pool = "0x" + "ab" * 20
+    other = "0x" + "cd" * 20
+    chain = "bsc" if kind == "no simulation" else "ethereum"
+    sim = fixtures._t092_report(other if kind == "different pool" else pool)
+    if kind == "conflicting simulation":
+        sim["pair"] = {"address": other}
+    if kind == "failed simulation":
+        sim["simulationSuccess"] = False
+        sim["simulationError"] = "execution reverted: HP: BUY_FAILED"
+    with fixtures._t091_runtime(chain, hp_body=sim, hp_status=404 if kind == "no simulation" else 200) as state:
+        row = state["market"]["pairs"][0]
+        row["liquidity"] = {"usd": 0, "base": 15, "quote": 35}
+        if kind == "two pools":
+            state["market"]["pairs"].append(dict(row, pairAddress=other))
+        elif kind == "reserve-capped":
+            row["liquidity"] = {"usd": 100, "base": 0, "quote": 0}
+        elif kind == "conflicting quote":
+            row["reserveInUsd"] = 100
+        elif kind == "unpriced":
+            row["liquidity"] = {}
+        elif kind == "composite":
+            row["pairAddress"] = "-".join((pool, row["baseToken"]["address"], row["quoteToken"]["address"]))
+            row["dexId"] = "balancer"
+        result = asyncio.run(_t092_worker_request(interface, "assess_token_risk", {
+            "address": state["address"], "chain_hint": chain, "verbose": verbose}))
+    return result, state["requests"], pool
+
+
+def test_t121_zero_estimate_stays_high_and_attributes_only_verified_pool_evidence():
+    scenarios = (
+        ("matched", "same", True), ("different pool", "different", True),
+        ("conflicting simulation", "unknown", True), ("no simulation", "unknown", True),
+        ("failed simulation", "same", True), ("two pools", "unknown", False),
+        ("reserve-capped", "unknown", False), ("conflicting quote", "unknown", False),
+        ("composite", "unknown", False),
+    )
+    for kind, relation, identified in scenarios:
+        for verbose in (False, True):
+            result, requests, pool = _t121_zero_assessment(kind, verbose=verbose)
+            tag = "T121 " + kind + (" verbose" if verbose else " compact")
+            evidence = result["evidence"]
+            brief = (evidence.get("best_pair") or {})
+            drained = [signal for signal in result["signals"] if signal["category"] == "drained"]
+            check(tag + " retains the urgent, precisely scoped USD estimate warning",
+                  result["risk_level"] == "high" and len(drained) == 1 and drained[0]["severity"] == "fatal"
+                  and "USD liquidity estimate" in drained[0]["name"]
+                  and "at any price" not in drained[0]["message"]
+                  and "Do not proceed without review." in result["recommendation"]
+                  and "executable quote for your amount" in result["recommendation"], str(result))
+            check(tag + " verifies the explicit single pool only and uses observed simulation correspondence",
+                  evidence["pool_link"] == relation
+                  and ((brief.get("pool_id") == pool and brief.get("liquidity_usd") == 0
+                        and "provider reported" in drained[0]["message"].lower())
+                       if identified else ("best_pair" not in evidence
+                                           and "provider reported" not in drained[0]["message"].lower())),
+                  str(evidence))
+            if verbose:
+                detail = evidence["pool_link_details"]
+                check(tag + " full IDs distinguish the actual market from simulator metadata",
+                      detail["market_pool"] == (pool if identified else None)
+                      and detail["requested_pool"] is None
+                      and (detail["reported_pool"] == pool if kind in ("matched", "failed simulation")
+                           else True), str(detail))
+            if kind == "matched":
+                check(tag + " same-pool completed simulation is stated separately",
+                      "completed simulation in the displayed pool." in result["recommendation"])
+            if kind == "failed simulation":
+                check(tag + " matching identity is not presented as a completed trade",
+                      "completed simulation" not in result["recommendation"])
+            check(tag + " uses only the existing listing, contract and default simulator calls",
+                  [name for name, _ in requests] == ["market", "rpc", "sell"]
+                  and all("&pair=" not in url for _, url in requests), str(requests))
+    unpriced, _, _ = _t121_zero_assessment("unpriced")
+    check("T121 missing USD stays unpriced evidence and cannot claim a zero",
+          "best_pair" not in unpriced["evidence"] and not unpriced["evidence"].get("pools_all_empty")
+          and not any(s["category"] == "drained" for s in unpriced["signals"]), str(unpriced))
+    rest, _, _ = _t121_zero_assessment(interface="http")
+    mcp, _, _ = _t121_zero_assessment()
+    check("T121 compact MCP and REST give the same pool-specific zero and urgency",
+          rest == mcp, str((rest, mcp)))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
