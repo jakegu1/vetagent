@@ -5165,6 +5165,22 @@ def test_t125_recheck_preserves_estimate_boundaries():
               response.get("result", {}).get("isError") is True and not calls, str(response))
 
 
+def test_t125_same_second_switch_starts_a_distinct_market_baseline():
+    token, row = _t124_rows()
+    primary, selected = row("71", 100_000), row("72", 25_080)
+    ref = {"chain": "base", "source": "dexscreener", "pool_id": selected["pairAddress"]}
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    at = [1796000000]
+    with _t118_market_cache(at, {}, {url: (200, {"pairs": [primary, selected]})}) as (calls, _):
+        auto = _t118_recheck(token, "base", [])
+        pinned = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            {"address": token, "market_ref": ref, "comparison_context": auto["comparison_context"]}))
+        check("T125 a previous pool in the same second does not block the new market baseline",
+              pinned["comparison"].get("reason") == "no_previous_observation"
+              and "change_usd" not in pinned["comparison"] and len(pinned["comparison_context"]) == 2
+              and calls == [url], str(pinned))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
