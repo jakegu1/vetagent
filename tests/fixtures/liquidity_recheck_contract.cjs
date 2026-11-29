@@ -98,6 +98,18 @@ const cases = {
     assert.match(b.text(), /could not verify the current market identity/i);
     assert.doesNotMatch(b.text(), /0 eligible other markets/);
   },
+  async 'stablecoin market prices keep the significant digits supplied by the API'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    value.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 2, shown_other_markets: 2,
+      markets: [0.9993, 0.9986, 0.9987].map((price, index) => ({
+        role: index ? 'other' : 'current', pool_id: '0x' + String(index + 1).repeat(40),
+        liquidity_usd: 17703.98, price_usd: price, market_retrieved_at: null
+      }))};
+    b.click().resolve(reply); await tick();
+    assert.ok(['$0.9993', '$0.9986', '$0.9987'].every(price => b.text().includes('Target token price: ' + price)));
+    assert.match(b.text(), /Liquidity estimate: \$17,703\.98/);
+  },
   async 'an ordinary pool shows the real trading venue independently of its provider'() {
     const b = boot(), value = venueReply.result.structuredContent;
     b.nodes.addr.value = value.address;
