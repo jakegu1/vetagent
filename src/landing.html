@@ -611,6 +611,26 @@
 
 /* USD_FORMATTER */
 
+  function liquidityEstimateDetails(value) {
+    if (value.status !== 'ok') { return ''; }
+    var details = '';
+    if (value.liquidity_reserve_check === 'not_checkable' &&
+        Number.isFinite(value.liquidity_usd) && value.liquidity_usd > 0) {
+      details = '<div>Provider estimate. Pool reserve amounts were not checked.</div>';
+    }
+    var activity = value.trade_activity || {};
+    var counts = [activity.trades_last_1h, activity.trades_prior_5h].map(function (count) {
+      return Number.isSafeInteger(count) && count >= 0 ? count.toLocaleString('en-US') : null;
+    });
+    if (counts[0] === null && counts[1] === null) { return details; }
+    var scope = value.best_pair_market_id ? 'market' : 'pool';
+    var stale = 'served_stale' in value || (value.comparison || {}).reason === 'stale_response';
+    var timing = stale ? 'at the cached observation' : 'at the source observation';
+    return details + '<div>Provider-reported total trades for this ' + scope +
+      ' (buys + sells) in non-overlapping windows ' + timing + '.<br>Last 1 hour: ' +
+      (counts[0] || 'Unavailable') + ' · Prior 5 hours: ' + (counts[1] || 'Unavailable') + '</div>';
+  }
+
   document.getElementById('liquidity-clear').addEventListener('click', function () {
     ++liquidityRequest;
     observations = []; historyLoaded = true; storageNotice = '';
@@ -738,7 +758,7 @@
           '<div>No pool-specific zero was available for comparison.</div>';
       }
       var balances = includeBalances ? knownAddressSummary(value, address, chain, returned) : '';
-      showLiquidity(submitted + networkNotice + details + estimate + change + balances +
+      showLiquidity(submitted + networkNotice + details + estimate + liquidityEstimateDetails(value) + change + balances +
         '<div class="rec">These are USD estimates and reply times; source data may be cached. ' +
         'A difference can reflect valuation and is not a measured reserve flow or executable sell depth. ' +
         'Saved baselines are observations supplied by this browser.</div>');
