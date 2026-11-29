@@ -1,5 +1,5 @@
 {
- "engine_paths": 150,
+ "engine_paths": 156,
  "measured_utc": "2026-11-16T16:22:33Z",
  "rule": {
   "min_for_share": 8,
@@ -181,6 +181,27 @@
      ],
      "value": 1.0
     },
+    "pairs.[].txns.h1": {
+     "key": 1.0,
+     "types": [
+      "dict"
+     ],
+     "value": 1.0
+    },
+    "pairs.[].txns.h1.buys": {
+     "key": 1.0,
+     "types": [
+      "int"
+     ],
+     "value": 1.0
+    },
+    "pairs.[].txns.h1.sells": {
+     "key": 1.0,
+     "types": [
+      "int"
+     ],
+     "value": 1.0
+    },
     "pairs.[].txns.h24": {
      "key": 1.0,
      "types": [
@@ -196,6 +217,27 @@
      "value": 1.0
     },
     "pairs.[].txns.h24.sells": {
+     "key": 1.0,
+     "types": [
+      "int"
+     ],
+     "value": 1.0
+    },
+    "pairs.[].txns.h6": {
+     "key": 1.0,
+     "types": [
+      "dict"
+     ],
+     "value": 1.0
+    },
+    "pairs.[].txns.h6.buys": {
+     "key": 1.0,
+     "types": [
+      "int"
+     ],
+     "value": 1.0
+    },
+    "pairs.[].txns.h6.sells": {
      "key": 1.0,
      "types": [
       "int"

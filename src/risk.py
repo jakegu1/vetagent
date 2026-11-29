@@ -5332,7 +5332,7 @@ def _compared_market(row, source, chain, target, reads, depth, role):
         return None
     retrieved_at, stale = _market_retrieval(row, reads)
     market = {"role": role, "price_usd": _market_round(_price_of_target(row, target)),
-              "liquidity_usd": depth, "market_retrieved_at": retrieved_at}
+              "liquidity_usd": _sig_round(depth), "market_retrieved_at": retrieved_at}
     market["pool_id" if pool_id else "market_id"] = pool_id or market_id
     dex = _display_dex_id(row)
     if isinstance(dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex):
@@ -5382,15 +5382,13 @@ def _market_comparison(current, pairs, source, target, reads):
         if row is current:
             selected = (identity, market)
         else:
-            eligible.setdefault(identity, market)
+            eligible.setdefault(identity, (depth, market))
     if selected is None:
         return unavailable
     identity, market = selected
     eligible.pop(identity, None)
-    shown = sorted(eligible, key=lambda key: (-eligible[key]["liquidity_usd"], key))[:2]
-    markets = [market, *(eligible[key] for key in shown)]
-    for row in markets:
-        row["liquidity_usd"] = _sig_round(row["liquidity_usd"])
+    shown = sorted(eligible, key=lambda key: (-eligible[key][0], key))[:2]
+    markets = [market, *(eligible[key][1] for key in shown)]
     return {"status": "available", "chain": chain, "source": source,
             "eligible_other_markets": len(eligible), "shown_other_markets": len(shown),
             "markets": markets}
