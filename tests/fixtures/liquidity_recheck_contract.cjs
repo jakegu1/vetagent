@@ -68,7 +68,7 @@ const cases = {
         {role: 'current', pool_id: value.best_pair_address, dex: 'aerodrome', liquidity_usd: 40000,
           price_usd: 0.002, trade_activity: {trades_last_1h: 0, trades_prior_5h: 0},
           market_retrieved_at: '2026-11-19T17:00:00Z'},
-        {role: 'other', pool_id: pool, dex: 'uniswap', liquidity_usd: 17703.98, price_usd: 0.002,
+        {role: 'other', pool_id: pool, dex: 'uniswap', liquidity_usd: 17704, price_usd: 0.002,
           paired_asset: {address: '0x' + 'cd'.repeat(20), symbol: 'USD<img>'},
           liquidity_reserve_check: 'not_checkable', market_retrieved_at: null},
         {role: 'other', market_id: market, dex: 'balancer', liquidity_usd: 44, price_usd: null,
@@ -104,11 +104,11 @@ const cases = {
       eligible_other_markets: 2, shown_other_markets: 2,
       markets: [0.9993, 0.9986, 0.9987].map((price, index) => ({
         role: index ? 'other' : 'current', pool_id: '0x' + String(index + 1).repeat(40),
-        liquidity_usd: 17703.98, price_usd: price, market_retrieved_at: null
+        liquidity_usd: 17704, price_usd: price, market_retrieved_at: null
       }))};
     b.click().resolve(reply); await tick();
     assert.ok(['$0.9993', '$0.9986', '$0.9987'].every(price => b.text().includes('Target token price: ' + price)));
-    assert.match(b.text(), /Liquidity estimate: \$17,703\.98/);
+    assert.match(b.text(), /Liquidity estimate: \$17,704/);
   },
   async 'an ordinary pool shows the real trading venue independently of its provider'() {
     const b = boot(), value = venueReply.result.structuredContent;

@@ -4951,7 +4951,7 @@ def test_t124_market_comparison_is_bounded_and_opt_in_at_both_worker_routes():
     primary = row("15", 100_000, txns={"h1": {"buys": 0, "sells": 0}, "h6": {"buys": 0, "sells": 0}})
     capped = row("19", 50_000, liquidity={"usd": 50_000, "base": 9_700, "quote": 8_851.99},
                  txns={"h1": {"buys": 2, "sells": 0}, "h6": {"buys": 2, "sells": 3}})
-    tie = row("20", 17_703.98)
+    tie = row("18", 17_703.979)
     later_tie = row("21", 17_703.98)
     largest_other = row("22", 80_000)
     invalid = dict(row("23", 90_000), pairAddress="0x123...")
@@ -4986,7 +4986,7 @@ def test_t124_market_comparison_is_bounded_and_opt_in_at_both_worker_routes():
                   len(shown) == 3 and shown[0]["trade_activity"] ==
                   {"trades_last_1h": 0, "trades_prior_5h": 0}
                   and shown[2]["trade_activity"] == {"trades_last_1h": 2, "trades_prior_5h": 3}
-                  and shown[2]["liquidity_usd"] == 17_703.98 and shown[2]["price_usd"] == 1
+                  and shown[2]["liquidity_usd"] == 17_704 and shown[2]["price_usd"] == 1
                   and shown[2]["paired_asset"]["address"] == capped["quoteToken"]["address"]
                   and shown[2]["market_retrieved_at"] == utc(at[0])
                   and "liquidity_reserve_check" not in shown[2]
