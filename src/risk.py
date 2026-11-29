@@ -1013,11 +1013,17 @@ def _finalize(address, signals, evidence, data_gaps):
     if token_side_dims >= set(_CRITICAL_DIMENSIONS) and evidence.get("chain_searched"):
         level = "high"
         score = max(score, 70)
-        signals.append(_sig(
-            "critical", "Nothing about this token can be verified",
-            "No market data source could price it and its sellability could not be "
-            "simulated. Every legitimate token clears at least one of those.",
-            "no_liquidity"))
+        if evidence.get("pools_all_empty"):
+            signals.append(_sig(
+                "critical", "Zero USD estimate and unverified sellability",
+                "The USD liquidity estimates in the assessed market scope are zero. "
+                "Sellability remains unverified.", "no_liquidity"))
+        else:
+            signals.append(_sig(
+                "critical", "Nothing about this token can be verified",
+                "No market data source could price it and its sellability could not be "
+                "simulated. Every legitimate token clears at least one of those.",
+                "no_liquidity"))
 
     total = sum(s["category"] != "price_movement" for s in signals)
     has_liquidity = any(s["category"] in ("liquidity", "no_liquidity") for s in signals)
@@ -3290,11 +3296,17 @@ def _honeypot_signals(hp, signals, evidence, data_gaps, chain=None, issue=None):
             _sells_answer(signals, evidence, sells, buys,
                           "The sell-simulation service has no record of this token")
             return
-        signals.append(_sig(
-            "warn", "No simulator has traded this token",
-            "The sell-simulation service has no record of this token at all. That is "
-            "unusual for anything with a real market and means sellability could not be "
-            "checked.", "sellability"))
+        if evidence.get("pools_all_empty"):
+            signals.append(_sig(
+                "warn", "Honeypot.is has no record",
+                "Honeypot.is returned no simulation record for this token on the assessed network. "
+                "Sellability remains unverified.", "sellability"))
+        else:
+            signals.append(_sig(
+                "warn", "No simulator has traded this token",
+                "The sell-simulation service has no record of this token at all. That is "
+                "unusual for anything with a real market and means sellability could not be "
+                "checked.", "sellability"))
         return
 
     if hp is None:
