@@ -407,7 +407,7 @@ def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
 def test_landing_trial_runs_the_served_script_with_request_scope():
     """Replay the actual page, not a rewritten copy of its request logic."""
     import json
-    from test_mcp import _t121_zero_assessment
+    from test_mcp import _T123_DEX, _t121_zero_assessment, _t123_fallback_scan
     with open(os.path.join(ROOT, "tests", "fixtures", "homepage_assessment_cases.json"), encoding="utf-8") as handle:
         recorded = json.load(handle)
     gaps = {
@@ -431,6 +431,8 @@ def test_landing_trial_runs_the_served_script_with_request_scope():
     controls["t121_zero"], _, _ = _t121_zero_assessment()
     controls["t121_aggregate"], _, _ = _t121_zero_assessment("two pools")
     controls["t121_no_simulation"], _, _ = _t121_zero_assessment("no simulation")
+    controls["t123_venue"], *_ = _t123_fallback_scan(
+        "assess_token_risk", dex_relation={"data": {"id": _T123_DEX, "type": "dex"}})
     landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     runner = os.path.join(ROOT, "tests", "fixtures", "landing_trial_contract.cjs")
     result = subprocess.run(["node", runner], input=json.dumps({"html": landing, "recorded": recorded,
@@ -446,7 +448,7 @@ def test_landing_liquidity_recheck_roundtrips_actual_mcp_results_in_the_served_s
     from unittest.mock import AsyncMock, patch
     import mcp_server
     import risk
-    from test_mcp import _t119_curve_archive, _t120_balancer_rows
+    from test_mcp import _T123_DEX, _t119_curve_archive, _t120_balancer_rows, _t123_fallback_scan
     with open(os.path.join(ROOT, "tests", "fixtures", "liquidity_recheck.json"), encoding="utf-8") as handle:
         readings = json.load(handle)
 
@@ -498,6 +500,7 @@ def test_landing_liquidity_recheck_roundtrips_actual_mcp_results_in_the_served_s
                           served_stale=[{"source": "api.coingecko.com", "age_seconds": 120}])
     activity_zero = dict(readings[0], liquidity_usd=19930100, liquidity_reserve_check="not_checkable",
                          trade_activity={"trades_last_1h": 0, "trades_prior_5h": 0})
+    venue_reply, *_ = _t123_fallback_scan(dex_relation={"data": {"id": _T123_DEX, "type": "dex"}})
     limited = asyncio.run(_t115_liquidity("MCP", "chain rate limited"))[0]
     landing = asyncio.run(entry.Default().fetch(FakeRequest("https://vetagent.dev/"))).body
     runner = os.path.join(ROOT, "tests", "fixtures", "liquidity_recheck_contract.cjs")
@@ -508,6 +511,7 @@ def test_landing_liquidity_recheck_roundtrips_actual_mcp_results_in_the_served_s
                                 liquidity_usd=None), *balancer_readings[1:3]]),
                             "balancer_recovery_replies": replay([balancer_readings[i] for i in (0, 2, 3)]),
                             "activity_replies": replay([activity_start, activity_end, activity_stale, activity_zero]),
+                            "venue_reply": {"result": {"structuredContent": venue_reply}},
                             "limited_reply": {"result": {"structuredContent": limited}}}),
                             encoding="utf-8", capture_output=True, timeout=30)
     print(result.stdout)

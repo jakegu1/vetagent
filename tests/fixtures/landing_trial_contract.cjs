@@ -63,6 +63,11 @@ function boot() {
 }
 
 const cases = {
+  async 'assessment shows the complete trading venue separately from the market data provider'() {
+    const html = front((await render(controls.t123_venue)).text());
+    assert.match(html, /Trading venue: pancakeswap-infinity-clmm-base/);
+    assert.match(html, /liquidity estimate: \$25,000 from coingecko/);
+  },
   async 'first use is Ethereum WETH without an automatic request'() {
     const b = boot();
     assert.equal(b.requests.length, 0);

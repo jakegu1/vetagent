@@ -4840,6 +4840,98 @@ def test_t121_bsc_zero_with_no_simulator_record_preserves_the_scoped_warning():
               and "Sellability remains unverified" in signals["no_liquidity"]["message"], str(signals))
 
 
+_T123_DEX = "pancakeswap-infinity-clmm-base"
+
+
+def _t123_fallback_scan(tool="get_token_liquidity", *, source="coingecko",
+                        dex_relation=None, zero=False, verbose=False, conflicting=False):
+    from unittest.mock import AsyncMock
+
+    token, pool = "0x" + "ef" * 20, "0x" + "ab" * 20
+    quote = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+    relations = {"base_token": {"data": {"id": "base_" + token}},
+                 "quote_token": {"data": {"id": "base_" + quote}}}
+    if dex_relation is not None:
+        relations["dex"] = dex_relation
+    selected = {"id": "base_" + pool,
+                "attributes": {"address": pool, "base_token_price_usd": "1",
+                               "reserve_in_usd": "0" if zero else "25000"},
+                "relationships": relations}
+    rows = [selected]
+    if not zero:
+        other = copy.deepcopy(selected)
+        other_id = pool if conflicting else "0x" + "cd" * 20
+        other.update(id="base_" + other_id)
+        other["attributes"].update(address=other_id, reserve_in_usd="1000")
+        other["relationships"]["dex"] = {"data": {"type": "dex", "id": "different-venue"}}
+        rows.insert(0, other)
+    path = "networks/base/tokens/" + token + "/pools"
+    fallback = ("https://api.coingecko.com/api/v3/onchain/" if source == "coingecko"
+                else "https://api.geckoterminal.com/api/v2/") + path
+    primary = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    sell = "https://api.honeypot.is/v2/IsHoneypot?address=" + token + "&chainID=8453"
+    routes = {primary: (200, {"pairs": []}), fallback: (200, {"data": rows}), sell: (404, {})}
+    at = [datetime(2026, 11, 29, tzinfo=timezone.utc).timestamp()]
+    args = {"address": token, "chain_hint": "base"}
+    args.update({"comparison_context": []} if tool == "get_token_liquidity" else {"verbose": verbose})
+    with _t118_market_cache(at, {}, routes) as (calls, _), \
+            patch.dict(risk._ONCHAIN, {"key": "fixture" if source == "coingecko" else ""}), \
+            patch.object(risk, "_owner_powers", AsyncMock(return_value=None)):
+        result = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": tool, "arguments": args}})["result"]
+    return result["structuredContent"], calls, primary, fallback, sell, pool
+
+
+def test_t123_fallback_venue_is_kept_separate_from_the_provider_in_both_tools():
+    valid = {"data": {"type": "dex", "id": _T123_DEX}}
+    for source in ("coingecko", "geckoterminal"):
+        for zero in (False, True):
+            reply, calls, primary, fallback, _, pool = _t123_fallback_scan(
+                source=source, dex_relation=valid, zero=zero)
+            check("T123 fallback liquidity exposes the complete venue on the selected pool",
+                  reply.get("best_pair_dex") == _T123_DEX and reply["source"] == source
+                  and reply["best_pair_address"] == pool and reply["status"] == ("drained" if zero else "ok")
+                  and calls == [primary, fallback], str(reply))
+            check("T123 ordinary pool history retains the seven original fields without a venue field",
+                  len(reply["comparison_context"]) == 1 and len(reply["comparison_context"][0]) == 7
+                  and "best_pair_dex" not in reply["comparison_context"][0], str(reply))
+            for verbose in (False, True):
+                assessment, calls, primary, fallback, sell, pool = _t123_fallback_scan(
+                    "assess_token_risk", source=source, dex_relation=valid, zero=zero, verbose=verbose)
+                evidence = assessment["evidence"]
+                check("T123 fallback assessment emits the venue and source independently in both modes",
+                      evidence["best_pair"].get("dex") == _T123_DEX
+                      and evidence["best_pair"]["pool_id"] == pool
+                      and evidence["liquidity_source"] == source and calls == [primary, fallback, sell]
+                      and evidence["pool_link"] == "unknown", str((evidence, calls)))
+
+
+def test_t123_unavailable_venue_never_uses_a_source_name_or_truncates_the_id():
+    invalid = (None, [], {"data": []}, {"data": {"type": "pool", "id": _T123_DEX}},
+               {"data": {"id": _T123_DEX}}, {"data": {"type": "dex", "id": 4}},
+               {"data": {"type": "dex", "id": ""}}, {"data": {"type": "dex", "id": "fork<script>"}},
+               {"data": {"type": "dex", "id": "valid-looking-" + "x" * 90}})
+    for relation in invalid:
+        reply, calls, primary, fallback, _, pool = _t123_fallback_scan(dex_relation=relation)
+        check("T123 unknown venue stays unknown and preserves the pool's source and USD amount",
+              reply.get("best_pair_dex") is None and reply["source"] == "coingecko"
+              and reply["best_pair_address"] == pool and reply["liquidity_usd"] == 25000
+              and calls == [primary, fallback], str(reply))
+        assessed, _, _, _, _, _ = _t123_fallback_scan("assess_token_risk", dex_relation=relation)
+        check("T123 assessment also leaves an untrusted DEX relationship unknown",
+              assessed["evidence"]["best_pair"].get("dex") is None
+              and assessed["evidence"]["liquidity_source"] == "coingecko", str(assessed["evidence"]))
+    valid = {"data": {"type": "dex", "id": _T123_DEX}}
+    ambiguous, _, _, _, _, _ = _t123_fallback_scan(dex_relation=valid, conflicting=True)
+    check("T123 duplicate records with different venues cannot name a venue or a verified pool ID",
+          ambiguous.get("best_pair_dex") is None and "best_pair_address" not in ambiguous
+          and ambiguous["source"] == "coingecko" and ambiguous["liquidity_usd"] == 25000, str(ambiguous))
+    assessed, _, _, _, _, _ = _t123_fallback_scan("assess_token_risk", dex_relation=valid, conflicting=True)
+    pair = assessed["evidence"]["best_pair"]
+    check("T123 duplicate venue conflicts also stay unknown in a compact assessment",
+          pair.get("dex") is None and "pool_id" not in pair, str(pair))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)

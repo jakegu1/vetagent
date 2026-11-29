@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const {html, replies, precision_replies: precisionReplies, limited_reply: limitedReply,
   curve_replies: curveReplies, balancer_replies: balancerReplies,
   balancer_unpriced_replies: balancerUnpricedReplies, balancer_recovery_replies: balancerRecoveryReplies,
-  activity_replies: activityReplies} =
+  activity_replies: activityReplies, venue_reply: venueReply} =
   JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -59,6 +59,15 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'an ordinary pool shows the real trading venue independently of its provider'() {
+    const b = boot(), value = venueReply.result.structuredContent;
+    b.nodes.addr.value = value.address;
+    b.nodes.chain.value = 'base'; b.nodes.chain.fire('change');
+    b.click(false).resolve(venueReply); await tick();
+    assert.match(b.text(), /Trading venue: pancakeswap-infinity-clmm-base/);
+    assert.match(b.text(), /Provider: coingecko/);
+    assert.ok(b.text().includes(value.best_pair_address));
+  },
   async 'trade windows belong to the returned market and stale activity is explicitly cached'() {
     const b = boot(), [a, next, stale] = activityReplies;
     b.nodes.addr.value = a.result.structuredContent.address;
