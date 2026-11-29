@@ -59,6 +59,57 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'market comparison uses one request and keeps only the primary in history'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    const pool = '0x' + 'ab'.repeat(20);
+    const market = '0x' + 'bc'.repeat(20) + '-0x' + 'cd'.repeat(20) + '-0x' + 'de'.repeat(20);
+    value.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 4, shown_other_markets: 2, markets: [
+        {role: 'current', pool_id: value.best_pair_address, dex: 'aerodrome', liquidity_usd: 40000,
+          price_usd: 0.002, trade_activity: {trades_last_1h: 0, trades_prior_5h: 0},
+          market_retrieved_at: '2026-11-19T17:00:00Z'},
+        {role: 'other', pool_id: pool, dex: 'uniswap', liquidity_usd: 17704, price_usd: 0.002,
+          paired_asset: {address: '0x' + 'cd'.repeat(20), symbol: 'USD<img>'},
+          liquidity_reserve_check: 'not_checkable', market_retrieved_at: null},
+        {role: 'other', market_id: market, dex: 'balancer', liquidity_usd: 44, price_usd: null,
+          market_retrieved_at: '2026-11-19T17:01:00Z', served_stale: true}
+      ]};
+    const sent = b.click();
+    assert.equal(sent.body.params.arguments.include_other_markets, true);
+    sent.resolve(reply); await tick();
+    const html = b.text();
+    assert.match(html, /<details\b[^>]*>\s*<summary>Compare markets<\/summary>/);
+    assert.match(html, /2 of 4 eligible other markets/);
+    assert.match(html, /Current market/); assert.match(html, /Other market/);
+    assert.match(html, /Last 1 hour: 0/); assert.match(html, /Prior 5 hours: 0/);
+    assert.match(html, /Target token price: (?:&lt;\$0\.01|\$0\.002)/);
+    assert.match(html, /reserve amounts were not checked/);
+    assert.match(html, /USD&lt;img&gt;/); assert.doesNotMatch(html, /<img/);
+    assert.ok(html.includes(pool) && html.includes(market));
+    assert.match(html, /2026-11-19T17:01:00Z/); assert.match(html, /cached/i);
+    assert.deepEqual(JSON.parse(b.saved.get(key)), value.comparison_context);
+    assert.equal(b.requests.length, 1);
+  },
+  async 'unavailable market comparison does not imply zero other markets'() {
+    const b = boot(), reply = plain(replies[0]);
+    reply.result.structuredContent.market_comparison = {status: 'unavailable', reason: 'current_identity_unconfirmed'};
+    b.click().resolve(reply); await tick();
+    assert.match(b.text(), /Compare markets/);
+    assert.match(b.text(), /could not verify the current market identity/i);
+    assert.doesNotMatch(b.text(), /0 eligible other markets/);
+  },
+  async 'stablecoin market prices keep the significant digits supplied by the API'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    value.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 2, shown_other_markets: 2,
+      markets: [0.9993, 0.9986, 0.9987].map((price, index) => ({
+        role: index ? 'other' : 'current', pool_id: '0x' + String(index + 1).repeat(40),
+        liquidity_usd: 17704, price_usd: price, market_retrieved_at: null
+      }))};
+    b.click().resolve(reply); await tick();
+    assert.ok(['$0.9993', '$0.9986', '$0.9987'].every(price => b.text().includes('Target token price: ' + price)));
+    assert.match(b.text(), /Liquidity estimate: \$17,704/);
+  },
   async 'an ordinary pool shows the real trading venue independently of its provider'() {
     const b = boot(), value = venueReply.result.structuredContent;
     b.nodes.addr.value = value.address;

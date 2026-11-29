@@ -125,6 +125,47 @@ _TRADE_ACTIVITY_SCHEMA = {
     "required": ["trades_last_1h", "trades_prior_5h"],
 }
 
+_MARKET_COMPARISON_SCHEMA = {
+    "type": "object",
+    "description": "Positive estimates from the liquidity reply's returned chain and provider, "
+                   "within its fetched listings. Markets are separate observations and cannot be added as sell depth.",
+    "required": ["status"],
+    "properties": {
+        "status": {"enum": ["available", "unavailable"]},
+        "reason": {"enum": ["no_usable_market", "current_identity_unconfirmed"]},
+        "chain": {"type": "string"},
+        "source": {"type": "string"},
+        "eligible_other_markets": {"type": "integer", "minimum": 0},
+        "shown_other_markets": {"type": "integer", "minimum": 0, "maximum": 2},
+        "markets": {
+            "type": "array", "minItems": 1, "maxItems": 3,
+            "items": {
+                "type": "object",
+                "required": ["role", "price_usd", "liquidity_usd", "market_retrieved_at"],
+                "oneOf": [{"required": ["pool_id"]}, {"required": ["market_id"]}],
+                "properties": {
+                    "role": {"enum": ["current", "other"]},
+                    "pool_id": {"type": "string", "description": "Complete validated pool ID."},
+                    "market_id": {**_DEXSCREENER_MARKET_ID,
+                                  "description": "Full DexScreener Ethereum Curve or Balancer market reference."},
+                    "dex": {"type": "string", "description": "The reported trading venue, when known."},
+                    "paired_asset": {"type": "object", "required": ["address"], "properties": {
+                        "address": {"type": "string"}, "symbol": {"type": "string"},
+                    }},
+                    "price_usd": {"type": ["number", "null"], "description": "USD price for the queried token."},
+                    "liquidity_usd": {"type": "number", "exclusiveMinimum": 0,
+                                      "description": "Accepted USD estimate, rounded to six significant digits."},
+                    "liquidity_reserve_check": {"const": "not_checkable"},
+                    "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+                    "market_retrieved_at": {"type": ["string", "null"],
+                                            "description": "VetAgent retrieval time for this row's own listing."},
+                    "served_stale": {"const": True, "description": "This row came from stale cached fallback."},
+                },
+            },
+        },
+    },
+}
+
 _OWNER_POWERS_SCHEMA = {
     "type": "object",
     "description": "Optional, incomplete bytecode observations; not a current-permission audit.",
@@ -430,6 +471,9 @@ TOOLS = [
             "pair count and the chains it trades on. Optional trade_activity reports buys plus sells "
             "in the last hour and the preceding five hours from that selected pool's raw integer counts. "
             "Missing counts are omitted; observed zeros remain zero.\n"
+            "Set include_other_markets to true to show the current market and up to two more "
+            "qualified markets from the same provider and returned network, with no additional upstream request. "
+            "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -474,6 +518,8 @@ TOOLS = [
                 "chain_hint": {"type": "string",
                                "description": "Optional network preference; inspect network_selection if returned."},
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
+                "include_other_markets": {"type": "boolean", "default": False,
+                                          "description": "Include up to two other markets from this lookup."},
                 "include_known_address_balances": {"type": "boolean", "default": False,
                                                    "description": "Opt in to a fixed-block public node read."},
             },
@@ -500,6 +546,7 @@ TOOLS = [
                                    "cannot establish exact cross-response identity. No sell simulation runs."},
                 "best_pair_market_id": _DEXSCREENER_MARKET_ID,
                 "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+                "market_comparison": _MARKET_COMPARISON_SCHEMA,
                 "known_address_balances": _KNOWN_ADDRESS_BALANCES,
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
                 "comparison": _COMPARISON_SCHEMA,
@@ -816,6 +863,8 @@ async def _call_tool(req_id, params):
             context = liquidity_comparison.validate_context(args.get("comparison_context", []))
             options = ({"include_known_address_balances": True}
                        if args.get("include_known_address_balances") is True else {})
+            if args.get("include_other_markets") is True:
+                options["include_other_markets"] = True
             result = await risk.liquidity(args.get("address", ""), args.get("chain_hint"), **options)
             result = liquidity_comparison.with_context(result, context, requested="comparison_context" in args)
         elif name == "find_new_hot_pools":

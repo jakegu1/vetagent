@@ -144,6 +144,11 @@ asyncio.run(main())</code></pre>
 <code>drained</code> snapshot can be used in a same-pool recheck when the provider
 reports zero. When present, <code>network_selection</code> reports the requested and
 returned network and what the extra lookup found.</p>
+<p>To compare markets in the same lookup, set <code>include_other_markets</code> to
+<code>true</code> in MCP or add <code>include_other_markets=true</code> to
+<code>GET /liquidity/{address}</code>. When available, <code>market_comparison</code>
+lists the current market and up to two alternatives from the same returned network
+and provider. The estimates describe individual markets.</p>
 <p>To include balances at known addresses, set <code>include_known_address_balances</code>
 to <code>true</code> in <code>get_token_liquidity</code>, or add
 <code>include_known_address_balances=true</code> to <code>GET /liquidity/{address}</code>.

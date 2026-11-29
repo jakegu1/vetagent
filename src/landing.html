@@ -631,6 +631,41 @@
       (counts[0] || 'Unavailable') + ' · Prior 5 hours: ' + (counts[1] || 'Unavailable') + '</div>';
   }
 
+  function marketComparison(value) {
+    var comparison = value.market_comparison;
+    if (!comparison) { return ''; }
+    var panel = '<details class="request-scope"><summary>Compare markets</summary>';
+    if (comparison.status !== 'available') {
+      var reason = comparison.reason === 'current_identity_unconfirmed' ?
+        'Could not verify the current market identity.' : 'No usable market estimate was available.';
+      return panel + '<div>' + reason + '</div></details>';
+    }
+    panel += '<div>Returned network: ' + esc(comparison.chain) + ' · Provider: ' + esc(comparison.source) +
+      '<br>Showing ' + esc(comparison.shown_other_markets) + ' of ' + esc(comparison.eligible_other_markets) +
+      ' eligible other markets from this lookup. Each estimate describes one market.</div>';
+    return panel + comparison.markets.map(function (market) {
+      var asset = market.paired_asset;
+      var identity = market.market_id ?
+        'DexScreener market ID: <code>' + esc(market.market_id) + '</code>' :
+        'Pool ID: <code>' + esc(market.pool_id) + '</code>';
+      var qualifiers = {status: 'ok', best_pair_market_id: market.market_id,
+        liquidity_usd: market.liquidity_usd, liquidity_reserve_check: market.liquidity_reserve_check,
+        trade_activity: market.trade_activity};
+      if (market.served_stale) { qualifiers.served_stale = true; }
+      var price = market.price_usd;
+      var priceLabel = Number.isFinite(price) && price > 0 ? '$' + String(price) : 'Unavailable';
+      return '<div class="rec request-scope"><strong>' +
+        (market.role === 'current' ? 'Current market' : 'Other market') + '</strong><br>' + identity +
+        '<br>Trading venue: ' + esc(market.dex || 'Not reported') +
+        '<br>Paired asset: ' + (asset ? (asset.symbol ? esc(asset.symbol) + ' ' : '') +
+          '<code>' + esc(asset.address) + '</code>' : 'Unconfirmed') +
+        '<br>Target token price: ' + esc(priceLabel) +
+        '<br>Liquidity estimate: ' + esc(usd(market.liquidity_usd)) +
+        '<br>Market retrieved by VetAgent: ' + esc(market.market_retrieved_at || 'Unconfirmed') +
+        (market.served_stale ? ' (stale cached fallback)' : '') + liquidityEstimateDetails(qualifiers) + '</div>';
+    }).join('') + '</details>';
+  }
+
   document.getElementById('liquidity-clear').addEventListener('click', function () {
     ++liquidityRequest;
     observations = []; historyLoaded = true; storageNotice = '';
@@ -651,7 +686,7 @@
     loadObservations();
     var submitted = '<div class="request-scope">Submitted address: <code>' + esc(address) +
       '</code><br>Selected network: ' + esc(chain || 'Auto') + '</div>';
-    var args = {address: address, comparison_context: observations.filter(function (row) {
+    var args = {address: address, include_other_markets: true, comparison_context: observations.filter(function (row) {
       return sameAddress(row, address) && (!chain || row.best_pair_chain === chain);
     })};
     if (chain) { args.chain_hint = chain; }
@@ -759,7 +794,8 @@
           '<div>No pool-specific zero was available for comparison.</div>';
       }
       var balances = includeBalances ? knownAddressSummary(value, address, chain, returned) : '';
-      showLiquidity(submitted + networkNotice + details + estimate + liquidityEstimateDetails(value) + change + balances +
+      showLiquidity(submitted + networkNotice + details + estimate + liquidityEstimateDetails(value) +
+        marketComparison(value) + change + balances +
         '<div class="rec">These are USD estimates and reply times; source data may be cached. ' +
         'A difference can reflect valuation and is not a measured reserve flow or executable sell depth. ' +
         'Saved baselines are observations supplied by this browser.</div>');
