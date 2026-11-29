@@ -5306,6 +5306,13 @@ def _liquidity_identity(row, source, address):
     return {}
 
 
+def _market_venue_id(row):
+    dex = _display_dex_id(row)
+    if isinstance(dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex):
+        return dex
+    return None
+
+
 def _market_retrieval(row, reads):
     _, retrieved_at, stale = reads["rows"].get(id(row), (None, None, False))
     if type(retrieved_at) in (int, float):
@@ -5314,9 +5321,9 @@ def _market_retrieval(row, reads):
     return retrieved_at, stale
 
 
-def _dex_identity_conflicts(rows, chain):
+def _dex_identity_conflicts(rows, chain, *, check_zero=False):
     """Check also the duplicate rows that the existing scoped-list merge discards."""
-    claims, conflicts = {}, set()
+    claims, conflicts, reported_zero = {}, set(), {}
     for row in rows:
         if not _dex_market_pair_usable(row, None, chain):
             continue
@@ -5332,6 +5339,10 @@ def _dex_identity_conflicts(rows, chain):
         if any(old and new and old != new for old, new in zip(previous, claim)):
             conflicts.add(identity)
         claims[identity] = tuple(old or new for old, new in zip(previous, claim))
+        if check_zero and (estimate := _stated_liquidity(row)) is not None:
+            zero = estimate == 0
+            if reported_zero.setdefault(identity, zero) != zero:
+                conflicts.add(identity)
     return conflicts
 
 
@@ -5345,8 +5356,7 @@ def _compared_market(row, source, chain, target, reads, depth, role):
     market = {"role": role, "price_usd": _market_round(_price_of_target(row, target)),
               "liquidity_usd": _sig_round(depth), "market_retrieved_at": retrieved_at}
     market["pool_id" if pool_id else "market_id"] = pool_id or market_id
-    dex = _display_dex_id(row)
-    if isinstance(dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex):
+    if (dex := _market_venue_id(row)) is not None:
         market["dex"] = dex
     side = row.get("quoteToken" if base == target else "baseToken") or {}
     address = side.get("address")
@@ -5442,7 +5452,7 @@ def _requested_market(ref, pairs, source, address, reads):
     identity = ref["market_id"] if composite else ref["pool_id"]
     identity = identity if chain == "solana" else identity.lower()
     if source == "dexscreener" and identity in _dex_identity_conflicts(
-            [*pairs, *(row for row, _, _ in reads["rows"].values())], chain):
+            [*pairs, *(row for row, _, _ in reads["rows"].values())], chain, check_zero=True):
         return None, "identity_unconfirmed"
 
     def matches(value):
@@ -5458,7 +5468,7 @@ def _requested_market(ref, pairs, source, address, reads):
         if base == quote:
             continue
         observed = _liquidity_market_id(row, source, address) if composite else _market_pool_identity(row)
-        if matches(observed) and ("dex" not in ref or _display_dex_id(row) == ref["dex"]):
+        if matches(observed) and ("dex" not in ref or _market_venue_id(row) == ref["dex"]):
             return row, None
     return None, "identity_unconfirmed" if seen else "market_not_observed"
 
@@ -5592,12 +5602,14 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         if not any(row is best for row in _market_candidates(pairs, chain_hint, address)):
             identity = _identified_drained_pool(pairs, [best], source, address, chain_hint)
             if identity:
+                if (dex := _market_venue_id(best)) is not None:
+                    identity["best_pair_dex"] = dex
                 return await finish({"address": address, "status": "drained", "liquidity_usd": 0,
                                      "pairs_total": len(pairs), **identity,
                                      "note": "The provider reported a USD liquidity estimate of zero for this market."},
                                     chain_hint, best)
             identity = _liquidity_identity(best, source, address)
-            if (dex := _display_dex_id(best, limit=24)) is not None:
+            if (dex := _market_venue_id(best)) is not None:
                 identity["best_pair_dex"] = dex
             return await finish({"address": address, "status": "unpriced", "liquidity_usd": None,
                                  "pairs_total": len(pairs), "best_pair_chain": chain_hint, "source": source,
@@ -5667,7 +5679,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         "chains": sorted({_ascii_safe(p.get("chainId"), 24)
                           for p in pairs if p.get("chainId")}),
     }
-    if (dex := _display_dex_id(best, limit=24)) is not None:
+    dex = _market_venue_id(best) if market_ref is not None else _display_dex_id(best, limit=24)
+    if dex is not None:
         payload["best_pair_dex"] = dex
     payload.update(_liquidity_identity(best, source, address))
     activity = _pool_trade_activity(best.get("txns"))

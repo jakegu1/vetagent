@@ -264,8 +264,10 @@ def with_context(current, context, *, requested):
         current_key = _key(current)
         target = current_key[:2]
         same_target = [row for row in context if _key(row)[:2] == target]
+        exact = (current.get("market_selection") or {}).get("status") == "matched"
+        order_scope = [row for row in same_target if _key(row) == current_key] if exact else same_target
         prior = [row for row in same_target if _moment(row["checked_at"]) < now]
-        tied_current = [row for row in same_target if _moment(row["checked_at"]) == now]
+        tied_current = [row for row in order_scope if _moment(row["checked_at"]) == now]
         candidates = [(row, _compare_replies(row, current)) for row in prior]
         comparable = [(row, result) for row, result in candidates if result["status"] == "compared"]
         if tracked and tied_current:
@@ -315,9 +317,10 @@ def with_context(current, context, *, requested):
                 if latest_match:
                     row, result = latest_match
                     comparison["reason"] = "no_previous_usd_observation" if _unpriced_market(row) else result["reason"]
-                elif (current.get("market_selection") or {}).get("status") == "matched":
-                    comparison["reason"] = "no_previous_observation"
-        elif same_target:
+                elif exact:
+                    comparison["reason"] = "invalid_order" if order_scope else "no_previous_observation"
+                    retain_current = not order_scope
+        elif order_scope:
             comparison["reason"] = "invalid_order"
         nonprior = len(same_target) - len(prior)
         if nonprior:
