@@ -4993,6 +4993,7 @@ def test_t124_market_comparison_is_bounded_and_opt_in_at_both_worker_routes():
                   and shown[1]["liquidity_reserve_check"] == "not_checkable", str(shown))
             if surface == "mcp":
                 history = reply.get("comparison_context", [])
+                at[0] += 1  # A later click on the same fresh cache, outside the reply timestamp's precision.
                 again = asyncio.run(_t092_worker_request(surface, "get_token_liquidity",
                     dict(args, include_other_markets=True, comparison_context=history)))
                 check("T124 alternatives never enter the primary comparison context",
