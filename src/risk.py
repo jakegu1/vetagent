@@ -1701,16 +1701,25 @@ _ESTABLISHED_VENUE_PRICE_RATIO = 1.05
 class _GeckoPool(dict):
     """Normalized pool fields plus local provenance, never vendor dictionary keys."""
     __slots__ = ("evm_identity", "resource_pool", "quote_price_consistent", "pool_identity",
-                 "trade_target")
+                 "trade_target", "reported_dex")
 
     def __init__(self, fields, evm_identity, resource_pool, quote_price_consistent, pool_identity=None,
-                 trade_target=None):
+                 trade_target=None, reported_dex=None):
         super().__init__(fields)
         self.evm_identity = evm_identity
         self.resource_pool = resource_pool
         self.quote_price_consistent = quote_price_consistent
         self.pool_identity = pool_identity
         self.trade_target = trade_target
+        self.reported_dex = reported_dex
+
+
+def _display_dex_id(pair, *, limit=None):
+    """Report the venue separately from the fallback marker used by market rules."""
+    if isinstance(pair, _GeckoPool):
+        return pair.reported_dex if pair.pool_identity is not None else None
+    dex = pair.get("dexId")
+    return _ascii_safe(dex, limit) if limit is not None else dex
 
 
 def _representative_anchor_pool(best, candidates, pairs, target):
@@ -1931,6 +1940,11 @@ def _gt_base_price(a):
 def _gt_to_pair(p, address, network):
     a = p.get("attributes") or {}
     rel = p.get("relationships") or {}
+    dex = rel.get("dex")
+    dex_data = dex.get("data") if isinstance(dex, dict) else None
+    reported_dex = dex_data.get("id") if isinstance(dex_data, dict) and dex_data.get("type") == "dex" else None
+    if not isinstance(reported_dex, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", reported_dex):
+        reported_dex = None
 
     def _rel_id(side):
         return str((((rel.get(side) or {}).get("data")) or {}).get("id") or "")
@@ -2043,7 +2057,7 @@ def _gt_to_pair(p, address, network):
         "baseToken": {"address": base_addr, "symbol": base_sym},
         "quoteToken": {"address": quote_addr, "symbol": quote_sym},
         "priceNative": a.get("base_token_price_quote_token"),
-    }, valid_identity, resource_pool, quote_consistent, pool_identity, trade_target)
+    }, valid_identity, resource_pool, quote_consistent, pool_identity, trade_target, reported_dex)
 
 
 # ---------------------------------------------------------------- building signals
@@ -2127,7 +2141,7 @@ def _liquidity_signals(best, pairs, signals, evidence, target=None):
     display_id = best.get("pairAddress") or best.get("pool_id")
     pool_id = _market_pool_identity(best)
     evidence["best_pair"] = {
-        "dex": best.get("dexId"), "chain": best.get("chainId"),
+        "dex": _display_dex_id(best), "chain": best.get("chainId"),
         "liquidity_usd": _sig_round(liq),
         # The price of the token asked about, not of whichever side the pool lists first.
         "price_usd": _market_round(_price_of_target(best, target)),
@@ -5190,7 +5204,7 @@ async def assess(address, chain_hint=None, verbose=False):
     if zero_pool is not None:
         displayed_market = scope[0]
         evidence["best_pair"] = {
-            "chain": zero["best_pair_chain"], "dex": _ascii_safe(displayed_market.get("dexId"), 24),
+            "chain": zero["best_pair_chain"], "dex": _display_dex_id(displayed_market, limit=24),
             "pool_id": zero_pool, "pair_address": _ascii_safe(zero_pool, 48), "liquidity_usd": 0,
         }
         zero_estimate["message"] = "The provider reported a USD liquidity estimate of zero for the displayed pool."
@@ -5308,7 +5322,10 @@ def _identified_drained_pool(pairs, scope, source, address, chain_hint):
     else:
         pool = _validated_chain_pool_id(pair.get("pairAddress"), chain) if source == "dexscreener" else None
     if pool:
-        return {"best_pair_address": pool, "best_pair_chain": chain, "source": source}
+        identity = {"best_pair_address": pool, "best_pair_chain": chain, "source": source}
+        if isinstance(pair, _GeckoPool) and (dex := _display_dex_id(pair)) is not None:
+            identity["best_pair_dex"] = dex
+        return identity
     market_id = _liquidity_market_id(pair, source, address)
     if not market_id:
         return {}
@@ -5444,7 +5461,6 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         "address": address, "status": "ok", "source": source,
         # Upstream names, escaped like every other upstream string that reaches a caller.
         "best_pair_chain": _ascii_safe(best.get("chainId"), 24),
-        "best_pair_dex": _ascii_safe(best.get("dexId"), 24),
         "price_usd": _market_round(_price_of_target(best, address)),
         "liquidity_usd": _sig_round(_pair_liquidity(best)),
         "volume_24h_usd": _market_round((best.get("volume") or {}).get("h24")),
@@ -5452,6 +5468,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         "chains": sorted({_ascii_safe(p.get("chainId"), 24)
                           for p in pairs if p.get("chainId")}),
     }
+    if (dex := _display_dex_id(best, limit=24)) is not None:
+        payload["best_pair_dex"] = dex
     selected_id = best.get("pairAddress") or best.get("pool_id")
     pool_identity = (best.pool_identity if isinstance(best, _GeckoPool)
                      else _validated_chain_pool_id(selected_id, best.get("chainId")))

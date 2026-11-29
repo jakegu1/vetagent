@@ -686,10 +686,11 @@
       if (networkNotice) { networkNotice = '<div class="request-scope">' + networkNotice + '</div>'; }
       var venue = value.best_pair_market_id ?
         'DexScreener market ID: <code>' + esc(value.best_pair_market_id) + '</code>' +
-          ' (market reference for rechecks)<br>Trading venue: ' + esc(value.best_pair_dex || 'curve') :
+          ' (market reference for rechecks)' :
         'Pool: <code>' + esc(value.best_pair_address || 'Not reported') + '</code>';
+      var tradingVenue = value.best_pair_dex || (value.best_pair_market_id ? 'curve' : '');
       var details = '<div class="request-scope">Returned network: ' + esc(returned || 'Not reported') +
-        '<br>' + venue +
+        '<br>' + venue + (tradingVenue ? '<br>Trading venue: ' + esc(tradingVenue) : '') +
         '<br>Provider: ' + esc(value.source || 'Not reported');
       if ('market_retrieved_at' in value) {
         details += '<br>Market retrieved by VetAgent: ' + esc(value.market_retrieved_at || 'Unconfirmed');

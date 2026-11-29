@@ -62,6 +62,9 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     var evidence = value.evidence || {}, pair = evidence.best_pair || {}, parts = [];
     var pool = typeof pair.pool_id === 'string' && pair.pool_id ?
       '<p>Selected pool ID: <code>' + esc(pair.pool_id) + '</code></p>' : '';
+    if (typeof pair.dex === 'string' && pair.dex) {
+      parts.push('Trading venue: ' + pair.dex);
+    }
     if (typeof pair.liquidity_usd === 'number' && Number.isFinite(pair.liquidity_usd) && pair.liquidity_usd >= 0) {
       parts.push('Selected pool liquidity estimate: ' + usd(pair.liquidity_usd) +
         (evidence.liquidity_source ? ' from ' + evidence.liquidity_source : '') +

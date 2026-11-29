@@ -225,6 +225,8 @@ When the final displayed market has a verifiable identity on a supported chain,
 `evidence.best_pair.pool_id` gives its complete ID in both assessment modes. EVM IDs
 contain 20 or 32 bytes of hex. Solana IDs decode to 32 bytes and retain their case.
 The field is omitted when the source does not establish the pool's identity.
+`evidence.best_pair.dex` identifies the trading venue when available.
+`evidence.liquidity_source` identifies the market data provider.
 
 A high-risk assessment may report zero USD liquidity estimates for its observed pool
 scope. The legacy `evidence.pools_all_empty` field counts those estimates. A single
@@ -366,7 +368,9 @@ provider only when a single pool can be identified and the source reports zero d
 Multiple drained pools, an estimate capped to zero, and older drained replies without
 those fields cannot be used as single-pool baselines. EVM IDs retain all 20 or 32 bytes.
 Solana base58 IDs retain case and decode to 32 bytes. Missing, malformed or contradictory GT resource/address
-identity is omitted. `source` is the data provider; `best_pair_dex` is the trading venue.
+identity is omitted. `source` is the data provider. `best_pair_dex` identifies the trading
+venue when available. For a CoinGecko or GeckoTerminal result it comes from the verified
+pool record and is omitted when the venue cannot be established.
 
 For an Ethereum Curve or Balancer market with a verified three-part DexScreener ID, the reply uses
 `best_pair_market_id` in place of `best_pair_address`. Carry the full value unchanged for
