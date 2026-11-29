@@ -226,6 +226,12 @@ When the final displayed market has a verifiable identity on a supported chain,
 contain 20 or 32 bytes of hex. Solana IDs decode to 32 bytes and retain their case.
 The field is omitted when the source does not establish the pool's identity.
 
+A high-risk assessment may report zero USD liquidity estimates for its observed pool
+scope. The legacy `evidence.pools_all_empty` field counts those estimates. A single
+verified pool with a provider-reported zero can appear as `evidence.best_pair` with
+`liquidity_usd: 0`. Reserves, a completed simulation and an executable quote for a
+customer's amount are separate observations. Missing estimates remain unavailable.
+
 `evidence.pool_link` is `same`, `different`, or `unknown` in both assessment modes.
 It compares the final displayed market with the venue declared by the simulator response
 the engine retained. `same` means those chain/pool identities match; `different` means the

@@ -248,7 +248,8 @@ _ASSESS_OUTPUT_SCHEMA = {
             "best_pair": {"type": "object", "properties": {
                 "pool_id": {"type": "string", "maxLength": 66,
                             "description": "Complete validated ID of the final displayed market, "
-                                           "available in compact and verbose replies. EVM IDs are "
+                                           "including an identified single-pool provider zero. "
+                                           "Available in compact and verbose replies. EVM IDs are "
                                            "20 or 32 bytes; Solana IDs decode to 32 bytes and retain case."},
             }},
             "token2022": {"type": "object", "properties": {

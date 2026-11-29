@@ -988,10 +988,8 @@ def _finalize(address, signals, evidence, data_gaps):
                   if g.get("dimension") in _CRITICAL_DIMENSIONS
                   and not str(g.get("reason", "")).startswith(not_absence)]
     token_side_dims = {g.get("dimension") for g in token_side}
-    # Pools that were costed and found empty is *stronger* evidence than a gap, not
-    # weaker. Recording it as a signal instead of a gap removed the liquidity dimension
-    # from this test and quietly downgraded the archetypal drained rug from high to
-    # unknown -- the exact token this escalation was written for.
+    # The legacy count records scoped zero USD estimates. A zero estimate is a
+    # liquidity observation for this rule, while a missing estimate is a gap.
     if evidence.get("pools_all_empty"):
         token_side_dims.add("liquidity")
     # ...and only when we know which chain we searched.
@@ -1023,10 +1021,8 @@ def _finalize(address, signals, evidence, data_gaps):
 
     total = sum(s["category"] != "price_movement" for s in signals)
     has_liquidity = any(s["category"] in ("liquidity", "no_liquidity") for s in signals)
-    # `drained` is sellability evidence for the purpose of confidence -- "there is nothing
-    # to sell into" is the strongest sellability statement there is. It carries its own
-    # category only so the benchmark's ablation column can exclude it, because it is
-    # computed from liquidity figures rather than from contract evidence.
+    # Keep counting the zero-liquidity estimate in the existing confidence rule
+    # and separate ablation category. This estimate comes from market data.
     has_sellability = any(s["category"] in ("honeypot", "sellability", "rugcheck",
                                             "drained")
                           for s in signals)
@@ -1084,6 +1080,8 @@ def _finalize(address, signals, evidence, data_gaps):
                     observation = _sell_observation(evidence, data_gaps, include_holder=False)
     if level != "low" and observation:
         result["recommendation"] += " " + observation
+    if evidence.get("pools_all_empty"):
+        result["recommendation"] += " An executable quote for your amount remains unverified."
     return result
 
 
@@ -4891,6 +4889,7 @@ async def assess(address, chain_hint=None, verbose=False):
     pool_id = None
     promotion = None
     displayed_market = None
+    zero_estimate = None
     hp, hp_chain, requested_chain, requested_pool, scope_retry = None, None, None, None, None
     adopted_response = "none"
 
@@ -4969,26 +4968,8 @@ async def assess(address, chain_hint=None, verbose=False):
                 "measured and the price is not settled."
                 % (_sig_round(lo), _sig_round(hi), hi / lo), "price_disagreement"))
         if best is None:
-            # Two different things reach here, and only one of them is ignorance.
-            #
-            # If every pool that exists holds nothing, we are not missing data -- we have
-            # complete data, and it says the exit is closed. Recording that as a gap made
-            # the engine answer "unknown" for the drained tokens, which is the one state
-            # it should be loudest about: 8 of the 10 confirmed-unsafe tokens in the
-            # benchmark came back unknown, and this was why. Fail-closed means an
-            # unobserved dimension cannot buy reassurance. It never meant an observed
-            # absence should be filed as a question.
-            #
-            # This is a sellability finding, not a depth one. Depth is how much slippage
-            # you take; zero across every venue is whether you get out at all.
-            # Only pools that actually stated a depth can testify about depth.
-            # _pair_liquidity reports an unstated depth as 0.0, which is right for
-            # ranking and catastrophic here: it would let "nobody costed these pools"
-            # masquerade as "these pools are empty", and this branch turns that into a
-            # sentence about the user's money.
-            # Scoped to the token's own chain, exactly as _pick_best scoped it a line
-            # ago. Asking this over every pair on every chain let one inherited fork pool
-            # answer a question about the token's real exit.
+            # Use the same market scope as the picker. _reported_liquidity keeps
+            # unavailable USD depth distinct from a usable estimate of zero.
             readings = [_reported_liquidity(p) for p in scope]
             stated = [v for v in readings if v is not None]
             # And only pools we could price can testify that they are empty: a pool stating
@@ -4997,15 +4978,11 @@ async def assess(address, chain_hint=None, verbose=False):
             # a gap, not an absence.
             if stated and len(stated) == len(scope) and max(stated) <= 0 and not _only_unbacked_depth(scope):
                 evidence["pools_all_empty"] = len(stated)
-                # fatal, not critical. "There is nothing to sell into at any price" is
-                # the most serious thing this engine can conclude, and at critical it
-                # scored 60 and came out medium -- the existing test only asserted "not
-                # low", so nobody noticed the verdict did not match the sentence.
-                signals.append(_sig(
-                    "fatal", "No liquidity left in any pool",
-                    "%d pool%s report their depth and every one of them is empty. "
-                    "There is nothing to sell into at any price."
-                    % (len(stated), "" if len(stated) == 1 else "s"), "drained"))
+                zero_estimate = _sig(
+                    "fatal", "Zero USD liquidity estimate",
+                    "The USD liquidity estimates for %d observed pool%s in this assessment are zero."
+                    % (len(stated), "" if len(stated) == 1 else "s"), "drained")
+                signals.append(zero_estimate)
             else:
                 def traded(pair):
                     _, sells = _target_trade_counts(pair, _target_trade_orientation(pair, address))
@@ -5193,13 +5170,27 @@ async def assess(address, chain_hint=None, verbose=False):
         _liquidity_signals(candidate, pairs, new_signals, evidence, target=address)
         signals[market_signals] = new_signals
 
+    # The zero-valued pool can be displayed once its independent market identity
+    # is verified. Earlier selection, simulation, retries and scoring use their
+    # existing inputs. Composite market IDs do not identify simulator pools.
+    zero = _identified_drained_pool(pairs, scope, source, address, chain_hint) if zero_estimate else {}
+    zero_pool = zero.get("best_pair_address")
+    if zero_pool is not None:
+        displayed_market = scope[0]
+        evidence["best_pair"] = {
+            "chain": zero["best_pair_chain"], "dex": _ascii_safe(displayed_market.get("dexId"), 24),
+            "pool_id": zero_pool, "pair_address": _ascii_safe(zero_pool, 48), "liquidity_usd": 0,
+        }
+        zero_estimate["message"] = "The provider reported a USD liquidity estimate of zero for the displayed pool."
+
     pool_scope, pool_link_details = _pool_correspondence(
         displayed_market, hp, address, evidence.get("chain_searched"), hp_chain,
         requested_chain, requested_pool, adopted_response, scope_retry)
     evidence["pool_link"] = pool_scope
     if verbose:
         evidence["pool_link_details"] = pool_link_details
-    max_sell = _reported_max_sell(hp, address, hp_chain, pool_scope, pool_link_details["reason"])
+    max_sell = (_reported_max_sell(hp, address, hp_chain, pool_scope, pool_link_details["reason"])
+                if zero_pool is None else None)
     if max_sell is not None:
         evidence["max_sell"] = max_sell
 
