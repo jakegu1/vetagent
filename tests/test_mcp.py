@@ -3640,7 +3640,7 @@ def test_liquidity_tools_list_exposes_optional_activity_and_complete_identity():
     opt_in = inputs.get("include_known_address_balances", {})
     check("liquidity preserves snapshot inputs and bounded comparison context beside the opt-in",
           set(inputs) == {"address", "chain_hint", "comparison_context", "include_known_address_balances",
-                          "include_other_markets"}
+                          "include_other_markets", "market_ref"}
           and liquidity["inputSchema"]["required"] == ["address"]
           and input_context.get("maxItems") == 8
           and opt_in.get("type") == "boolean" and opt_in.get("default") is False)
@@ -5047,6 +5047,122 @@ def test_t124_market_comparison_distinguishes_unavailable_from_observed_zero_alt
                comparison.get("status") == "available" and comparison.get("eligible_other_markets") == 0
                and comparison.get("shown_other_markets") == 0 and len(comparison.get("markets", [])) == 1),
               str(reply))
+
+
+def test_t125_exact_market_recheck_uses_the_existing_listing_in_both_routes():
+    token, row = _t124_rows()
+    primary, selected = row("51", 100_000), row("52", 25_080)
+    primary["dexId"] = "shark-swap"
+    selected["txns"] = {"h1": {"buys": 2, "sells": 0}, "h6": {"buys": 2, "sells": 0}}
+    # The selected pool is outside the two displayed alternatives.
+    listed = [primary, row("54", 50_000), row("55", 30_000), selected]
+    source = "dexscreener"
+    ref = {"chain": "base", "source": source, "pool_id": selected["pairAddress"], "dex": "uniswap"}
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    start = 1796000000
+    for interface in ("mcp", "http"):
+        extra = ({"market_ref": ref} if interface == "mcp" else
+                 {"market_source": source, "pool_id": ref["pool_id"], "market_dex": "uniswap"})
+        args = {"address": token, "chain_hint": "base"}
+        routes = {url: (200, {"pairs": listed})}
+        at = [start]
+        with _t118_market_cache(at, {}, routes) as (calls, utc):
+            baseline = asyncio.run(_t092_worker_request(interface, "get_token_liquidity", args))
+            picked = asyncio.run(_t092_worker_request(interface, "get_token_liquidity", dict(args, **extra)))
+            check("T125 exact target outside the displayed alternatives on " + interface,
+                  baseline["best_pair_address"] == primary["pairAddress"] and "market_selection" not in baseline
+                  and picked.get("market_selection") == {"status": "matched", "requested": ref}
+                  and picked.get("best_pair_address") == selected["pairAddress"]
+                  and picked.get("liquidity_usd") == 25_080 and picked.get("market_retrieved_at") == utc(start)
+                  and picked.get("trade_activity") == {"trades_last_1h": 2, "trades_prior_5h": 0}
+                  and calls == [url], str(picked))
+            if interface == "mcp":
+                previous = picked.get("comparison_context", [])
+                at[0] += 2
+                repeat = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    dict(args, **extra, comparison_context=previous)))
+                check("T125 a cache hit never advances the pinned baseline",
+                      len(previous) == 1 and repeat["comparison_context"] == previous
+                      and repeat["comparison"]["reason"] == "no_new_market_data" and calls == [url])
+                at[0] += 70
+                routes[url] = (200, {"pairs": listed[:-1]})
+                missing = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    dict(args, **extra, comparison_context=previous)))
+                check("T125 missing target never returns or saves the automatic estimate",
+                      missing["status"] == "unavailable" and "best_pair_address" not in missing
+                      and missing.get("liquidity_usd") is None and missing["comparison_context"] == previous
+                      and missing.get("market_selection", {}).get("reason") == "market_not_observed"
+                      and calls == [url, url], str(missing))
+                at[0] += 70
+                routes[url] = (200, {"pairs": [*listed[:-1], row("52", 24_000)]})
+                returned = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    dict(args, **extra, comparison_context=previous)))
+                check("T125 the same market returning uses the preserved pinned baseline",
+                      returned["comparison"].get("change_usd") == -1080
+                      and returned["best_pair_address"] == selected["pairAddress"] and calls == [url, url, url])
+
+
+def test_t125_recheck_binds_the_complete_venue_scoped_market_reference():
+    token, first, second = _t120_balancer_rows()
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    at = [1796000000]
+    routes = {url: (200, {"pairs": [first, second]})}
+    prior = []
+    with _t118_market_cache(at, {}, routes) as (calls, _):
+        for row in (first, second, first):
+            ref = {"chain": "ethereum", "source": "dexscreener", "market_id": row["pairAddress"],
+                   "dex": "balancer"}
+            selected = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref, "comparison_context": prior}))
+            check("T125 exact composite identity follows each A to B to A selection",
+                  selected.get("best_pair_market_id") == row["pairAddress"]
+                  and "best_pair_address" not in selected, str(selected))
+            if len(prior) == 2:
+                check("T125 returning to A compares to A even though B was most recent",
+                      selected["comparison"].get("change_usd") == 0
+                      and selected["comparison"].get("baseline_is_latest_observation") is False)
+            elif prior:
+                check("T125 first observation of a different child market starts its own baseline",
+                      "change_usd" not in selected["comparison"]
+                      and selected["comparison"].get("reason") == "no_previous_observation"
+                      and len(selected["comparison_context"]) == 2)
+            prior = selected.get("comparison_context", [])
+            at[0] += 70
+        bad = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            {"address": token, "market_ref": dict(ref, dex="curve"), "comparison_context": prior}))
+        check("T125 a different venue cannot claim the same composite ID",
+              bad.get("market_selection", {}).get("reason") == "identity_unconfirmed"
+              and "best_pair_market_id" not in bad and bad["comparison_context"] == prior
+              and calls == [url, url, url, url], str(bad))
+
+
+def test_t125_recheck_preserves_estimate_boundaries():
+    token, row = _t124_rows()
+    selected = row("61", 25_080)
+    ref = {"chain": "base", "source": "dexscreener", "pool_id": selected["pairAddress"], "dex": "uniswap"}
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    rest = [row("62", 50_000), row("63", 30_000), row("64", 15_000)]
+    cases = (
+        (row("61", 0), "drained", 0, "matched", None),
+        (row("61", 25_080, liquidity={"usd": 25_080, "base": 500, "quote": 0}), "unpriced", None, "matched", None),
+        (row("61", 25_080, priceUsd="9000"), "unpriced", None, "matched", None),
+        (row("61", 25_080, dexId="curve"), "unavailable", None, "unavailable", "identity_unconfirmed"),
+    )
+    for market, expected, amount, match, reason in cases:
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [market, *rest]})}) as (calls, _):
+            result = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        selection = result.get("market_selection", {})
+        check("T125 estimate and identity guard for " + str((expected, amount, reason)),
+              result["status"] == expected and result.get("liquidity_usd") == amount
+              and selection.get("status") == match and selection.get("reason") == reason
+              and calls == [url], str(result))
+    with _t118_market_cache([1796000000], {}, {}) as (calls, _):
+        response = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": "get_token_liquidity", "arguments": {
+                             "address": token, "chain_hint": "bsc", "market_ref": ref}}})
+        check("T125 a mismatched explicit chain is refused before any provider load",
+              response.get("result", {}).get("isError") is True and not calls, str(response))
 
 
 def main():

@@ -59,6 +59,43 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'a verified alternative can be selected, rechecked again and released back to automatic selection'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    const pool = '0x' + 'ef'.repeat(32);
+    const ref = {chain: 'base', source: 'dexscreener', pool_id: pool, dex: 'uniswap'};
+    value.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 1, shown_other_markets: 1, markets: [
+        {role: 'current', pool_id: value.best_pair_address, dex: 'aerodrome', liquidity_usd: 40000, price_usd: 1},
+        {role: 'other', pool_id: pool, dex: 'uniswap', liquidity_usd: 25080, price_usd: 0.9986}
+      ]};
+    b.click().resolve(reply); await tick();
+    assert.match(b.text(), /Recheck this market/);
+    assert.equal(b.requests.length, 1);
+    const saved = b.saved.get(key);
+    const choose = (selector, target) => b.nodes['liquidity-result'].fire('click', {
+      target: {closest: s => s === selector ? target : null}, preventDefault() {}
+    });
+    choose('button[data-market-index]', {dataset: {marketIndex: '1'}});
+    assert.equal(b.requests.length, 2);
+    const second = b.requests.at(-1);
+    assert.deepEqual(second.body.params.arguments.market_ref, ref);
+    assert.equal(second.body.params.arguments.chain_hint, 'base');
+    const missing = plain(reply), observation = missing.result.structuredContent;
+    delete observation.best_pair_address; delete observation.liquidity_usd;
+    Object.assign(observation, {status: 'unavailable', comparison: {reason: 'unusable_response'},
+      market_comparison: {status: 'unavailable', reason: 'no_usable_market'},
+      market_selection: {status: 'unavailable', reason: 'market_not_observed', requested: ref}});
+    second.resolve(missing); await tick();
+    assert.match(b.text(), /Could not confirm the requested market/);
+    assert.ok(b.text().includes(pool));
+    assert.equal(b.saved.get(key), saved);
+    const third = b.click(false);
+    assert.deepEqual(third.body.params.arguments.market_ref, ref);
+    third.resolve(missing); await tick();
+    choose('button[data-market-auto]', {});
+    assert.equal(b.requests.length, 4);
+    assert.equal('market_ref' in b.requests.at(-1).body.params.arguments, false);
+  },
   async 'market comparison uses one request and keeps only the primary in history'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
     const pool = '0x' + 'ab'.repeat(20);
