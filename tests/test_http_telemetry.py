@@ -772,14 +772,14 @@ def test_dead_outcome_copy_describes_assessed_pool_liquidity_without_promising_s
                   re.search(r"\b\d+ of the \d+\b[^.]*\$5,000[^.]*assessed pool", text) is not None)
 
 
-def test_public_http_homepage_leads_to_its_https_canonical():
+def test_public_plaintext_http_leads_to_its_https_canonical():
     worker = entry.Default()
     canonical = "https://vetagent.dev/"
     for method, suffix in (("GET", ""), ("HEAD", ""), ("GET", "?ref=a%2Fb&tag=x&tag=y&empty=")):
         response = asyncio.run(worker.fetch(FakeRequest("http://vetagent.dev/" + suffix, method)))
         location = response.headers.get("location")
         check("HTTP homepage %s %r permanently redirects to the matching HTTPS URL" % (method, suffix),
-              response.status in (301, 308) and location == canonical + suffix,
+              response.status == 308 and location == canonical + suffix,
               "status=%s location=%r" % (response.status, location))
         if location == canonical + suffix:
             landing = asyncio.run(worker.fetch(FakeRequest(location, method)))
@@ -787,10 +787,23 @@ def test_public_http_homepage_leads_to_its_https_canonical():
                   landing.status == 200 and
                   (method == "HEAD" or '<link rel="canonical" href="%s">' % canonical in landing.body))
 
-    for url, method, status in (("http://vetagent.dev/api", "GET", 200),
-                                ("http://vetagent.dev/;", "GET", 200),
-                                ("http://vetagent.dev/;?a=1", "HEAD", 200),
-                                ("http://preview.example/", "GET", 200),
+    for path in ("/api", "/unknown", "/method", "/honeypot-check",
+                 "/tools/find-new-hot-pools", "/llms.txt", "/llms-full.txt",
+                 "/privacy", "/terms"):
+        for method in ("GET", "HEAD"):
+            url = "http://vetagent.dev" + path
+            response = asyncio.run(worker.fetch(FakeRequest(url, method)))
+            location = response.headers.get("location")
+            check("HTTP %s %s permanently redirects to the matching HTTPS URL" % (method, path),
+                  response.status == 308 and location == "https://vetagent.dev" + path,
+                  "status=%s location=%r" % (response.status, location))
+
+    response = asyncio.run(worker.fetch(FakeRequest("http://vetagent.dev/api;v?ref=a%2Fb&tag=x&tag=y&empty=", "GET")))
+    check("the non-homepage redirect keeps the query string",
+          response.headers.get("location") == "https://vetagent.dev/api;v?ref=a%2Fb&tag=x&tag=y&empty=",
+          str(response.headers.get("location")))
+
+    for url, method, status in (("http://preview.example/", "GET", 200),
                                 ("http://vetagent.dev/", "POST", 200),
                                 ("http://vetagent.dev/", "OPTIONS", 204)):
         response = asyncio.run(worker.fetch(FakeRequest(url, method)))
