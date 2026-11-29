@@ -163,7 +163,7 @@ def no_depth_claim(name, result, verdict='unknown'):
         check(name + ' ' + label + ' preserves expected verdict', answer.get('risk_level') == verdict,
               answer.get('risk_level'))
         check(name + ' ' + label + ' does not claim adequate or empty depth',
-              not names(answer) & {'Liquidity is adequate', 'No liquidity left in any pool'}, names(answer))
+              not names(answer) & {'Liquidity is adequate', 'Zero USD liquidity estimate'}, names(answer))
         check(name + ' ' + label + ' has no fatal drained or empty count',
               not evidence.get('pools_all_empty') and not any(s['category'] == 'drained'
               or (s['severity'] == 'fatal' and s['category'] == 'liquidity')
@@ -289,7 +289,7 @@ def test_positive_underflow_is_unavailable_and_true_zero_stays_observed():
               (result['liquidity'] or {}).get('status') == 'drained'
               and (result['liquidity'] or {}).get('liquidity_usd') == 0
               and (result['verbose'] or {}).get('risk_level') == 'high'
-              and 'No liquidity left in any pool' in names(result['verbose']))
+              and 'Zero USD liquidity estimate' in names(result['verbose']))
 
 
 def test_invalid_best_pair_cannot_outvote_a_valid_alternative():

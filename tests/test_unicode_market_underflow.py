@@ -88,7 +88,7 @@ def unavailable(label, results):
               result.get('risk_level') == 'unknown', result)
         check(label + ' ' + kind + ' has no false-empty or adequate claim',
               not evidence.get('pools_all_empty')
-              and not shared.names(result) & {'No liquidity left in any pool', 'Liquidity is adequate'}
+              and not shared.names(result) & {'Zero USD liquidity estimate', 'Liquidity is adequate'}
               and not any(s.get('category') == 'drained'
                           or (s.get('severity') == 'fatal' and s.get('category') == 'liquidity')
                           for s in signals), result)
@@ -106,7 +106,7 @@ def observed_zero(label, results, count=1):
         check(label + ' ' + kind + ' genuine zero remains high/all-empty',
               result.get('risk_level') == 'high'
               and (result.get('evidence') or {}).get('pools_all_empty') == count
-              and 'No liquidity left in any pool' in shared.names(result), result)
+              and 'Zero USD liquidity estimate' in shared.names(result), result)
     for kind in ('liquidity', 'mcp-liquidity'):
         check(label + ' ' + kind + ' genuine zero remains drained/zero',
               results[kind].get('status') == 'drained' and results[kind].get('liquidity_usd') == 0,

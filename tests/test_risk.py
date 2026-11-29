@@ -1546,7 +1546,8 @@ def test_a_fork_pool_cannot_silence_a_drained_rug():
         return run(risk.assess(WETH, chain_hint=hint))
 
     def drained(r):
-        return any(x["name"] == "No liquidity left in any pool" for x in r["signals"])
+        return any(x["category"] == "drained" and x["severity"] == "fatal"
+                   and x["name"] == "Zero USD liquidity estimate" for x in r["signals"])
 
     # -- The bug: one inherited fork pool, and the verdict goes quiet. --------
     forked = [pool("ethereum", 0), pool("ethereum", 0), pool("pulsechain", 250_000)]
@@ -1568,7 +1569,7 @@ def test_a_fork_pool_cannot_silence_a_drained_rug():
           answered["risk_level"] == "high",
           "%s -- %s" % (answered["risk_level"],
                         [x["name"] for x in answered["signals"]]))
-    check("and the finding names the exit, not a missing pool",
+    check("and the finding names the observed zero USD estimate",
           drained(answered), str([x["name"] for x in answered["signals"]]))
 
     # -- No regression: a token that really does live on the fork chain. -----
