@@ -5181,6 +5181,26 @@ def test_t125_same_second_switch_starts_a_distinct_market_baseline():
               and calls == [url], str(pinned))
 
 
+def test_t125_exact_market_keeps_the_confirmed_venue_at_every_estimate_status():
+    token, row = _t124_rows()
+    venue = "0xB0C2D8A877A5B48607d9C89B6Ad761F36Bc79C88"
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    for usd, status in ((100_000, "ok"), (0, "drained"), (None, "unpriced")):
+        pool = row("81", usd, dexId=venue)
+        rows = [pool, row("82", 75_000)]
+        ref = {"chain": "base", "source": "dexscreener", "pool_id": pool["pairAddress"], "dex": venue}
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": rows})}) as (calls, _):
+            exact = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+            auto = _t118_recheck(token, "base", [])
+        check("T125 exact market retains the same complete venue for " + status,
+              exact.get("status") == status and exact.get("best_pair_dex") == venue
+              and exact.get("best_pair_address") == pool["pairAddress"] and calls == [url], str(exact))
+        if status == "ok":
+            check("T125 automatic venue display is compatible",
+                  auto.get("best_pair_dex") == venue[:24] + "...")
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
