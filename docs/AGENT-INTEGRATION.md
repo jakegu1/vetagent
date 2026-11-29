@@ -386,6 +386,21 @@ call a simulator or return a simulation correspondence. Its selection can differ
 assessment's conservative market when sell evidence is missing; compare the disclosed
 context without treating a liquidity snapshot as simulated exit depth.
 
+Set `include_other_markets: true` in MCP or use `include_other_markets=true` on
+`GET /liquidity/{address}` to compare markets in one lookup. When available,
+`market_comparison` lists the current market first, then up to two verified alternatives
+from the same returned chain and data provider, ranked before USD liquidity is
+rounded to the primary estimate's display precision.
+`eligible_other_markets` counts qualified alternatives within the fetched listings,
+and `shown_other_markets` counts those included. Unavailable results give a reason
+in place of counts.
+
+Each row uses a complete `pool_id` or a provider-specific `market_id`, and identifies
+the trading venue and paired asset when known. `price_usd` is for the queried token,
+including when it is the quote asset. Retrieval time and stale-cache status apply to the
+row's own listing. Each estimate and its trade counts describe that market alone.
+Continue to pass `comparison_context` unchanged for historical rechecks of selected markets.
+
 Set `include_known_address_balances: true` in MCP, or add
 `include_known_address_balances=true` to `GET /liquidity/{address}`.
 The separate `known_address_balances` result describes balances reported by

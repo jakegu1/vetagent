@@ -3,6 +3,8 @@
 Save a REST /liquidity JSON body or MCP result.structuredContent, not an envelope.
 Use ok snapshots or identified drained snapshots whose provider reported zero.
 Amounts are USD estimates. checked_at is reply time and source data may be cached.
+Optional market_comparison rows describe separate markets. This command uses the
+primary market in each saved response.
 """
 
 import json

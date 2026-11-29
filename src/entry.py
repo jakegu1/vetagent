@@ -114,7 +114,7 @@ assess_token_risk(address, chain_hint?, verbose?)
   when matching identities are available; otherwise the reported share may include pools.
   This check is unavailable on EVM.
 
-get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?)
+get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?)
   Price, 24h volume, pair count and chains for the primary trading pair.
   On request, known_address_balances reports the selected pool and canonical zero/dead
   address balances at one checked block on Ethereum, BSC and Base.
@@ -954,6 +954,8 @@ class Default(WorkerEntrypoint):
                 tool = "get_token_liquidity"
                 options = ({"include_known_address_balances": True}
                            if _truthy(query.get("include_known_address_balances")) else {})
+                if _truthy(query.get("include_other_markets")):
+                    options["include_other_markets"] = True
                 return _json_response(self._record_http(
                     request, "get_token_liquidity", await risk.liquidity(
                         path[len("/liquidity/"):],

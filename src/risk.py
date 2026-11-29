@@ -242,7 +242,7 @@ def _note_cache_residence(age):
     _CACHE_RESIDENCE.set(max(_CACHE_RESIDENCE.get(), math.ceil(max(0, age))))
 
 
-def _note_market_rows(data, retrieved_at):
+def _note_market_rows(data, retrieved_at, stale=False):
     reads = _LIQUIDITY_MARKET_READS.get()
     if reads is None:
         return
@@ -252,7 +252,7 @@ def _note_market_rows(data, retrieved_at):
             for row in rows:
                 if isinstance(row, dict):
                     # Keep the original row alive so its object ID cannot be recycled.
-                    reads["rows"][id(row)] = (row, retrieved_at)
+                    reads["rows"][id(row)] = (row, retrieved_at, stale)
 
 
 def _stale_hits():
@@ -535,7 +535,7 @@ async def _fetch_json(url, retries=2, timeout=8, mark_missing=False, headers=Non
         hits = _stale_hits()
         if hits is not None:
             hits.append((url, int(age)))
-        _note_market_rows(cached, cached_at)
+        _note_market_rows(cached, cached_at, stale=True)
         return cached
     return None
 
@@ -1821,10 +1821,8 @@ def _pick_best(pairs, chain_hint=None, target=None):
     return _pick_markets(pairs, chain_hint, target)[0]
 
 
-def _pick_markets(pairs, chain_hint=None, target=None):
-    """Return (representative market, original depth winner) on the target chain."""
-    target_l = (target or "").lower()
-
+def _market_candidates(pairs, chain_hint, target):
+    """Markets with an admissible USD depth and no contradictory price."""
     def _valid(p):
         # Liquidity is mandatory; price is sanity-checked only when it **is present**
         # (GeckoTerminal's base_token_price_usd is often null, and a valid pool must
@@ -1847,18 +1845,20 @@ def _pick_markets(pairs, chain_hint=None, target=None):
         price = p.get("priceUsd")
         return True if price in (None, "") else (_market_number(price) or 0) > 0
 
-    if not pairs:
-        return None, None
-
     scoped = _home_scope(pairs, chain_hint, target)
     pool = [p for p in scoped if _valid(p)]
-    if not pool:
+    return _drop_price_outliers(pool, target) if pool else []
+
+
+def _pick_markets(pairs, chain_hint=None, target=None):
+    """Return (representative market, original depth winner) on the target chain."""
+    candidates = _market_candidates(pairs, chain_hint, target)
+    if not candidates:
         return None, None  # the token's own chain has nothing usable; do not roam
     # Depth still decides the winner -- but only among pools the rest of this token's
     # market does not flatly contradict.
-    candidates = _drop_price_outliers(pool, target)
     best = max(candidates, key=_pair_liquidity)
-    return _representative_anchor_pool(best, candidates, pairs, target_l), best
+    return _representative_anchor_pool(best, candidates, pairs, (target or "").lower()), best
 
 
 def _pair_created_ms(value):
@@ -4569,7 +4569,7 @@ def _fallback_market_rows(rows, address, network):
         if _pair_has_token(pair, address):
             usable.append(pair)
             if reads is not None and id(raw) in reads["rows"]:
-                reads["rows"][id(pair)] = (pair, reads["rows"][id(raw)][1])
+                reads["rows"][id(pair)] = (pair, *reads["rows"][id(raw)][1:])
     for pair in usable:
         if any((pool if network == "solana" else pool.lower()) in duplicates
                for value in (pair.resource_pool, pair.get("pairAddress"))
@@ -5295,6 +5295,107 @@ def _liquidity_market_id(pair, source, address):
     return None
 
 
+def _market_retrieval(row, reads):
+    _, retrieved_at, stale = reads["rows"].get(id(row), (None, None, False))
+    if type(retrieved_at) in (int, float):
+        retrieved_at = datetime.fromtimestamp(retrieved_at, timezone.utc).isoformat(
+            timespec="milliseconds").replace("+00:00", "Z")
+    return retrieved_at, stale
+
+
+def _dex_identity_conflicts(rows, chain):
+    """Check also the duplicate rows that the existing scoped-list merge discards."""
+    claims, conflicts = {}, set()
+    for row in rows:
+        if not _dex_market_pair_usable(row, None, chain):
+            continue
+        raw_id = row.get("pairAddress")
+        if not (_validated_chain_pool_id(raw_id, chain)
+                or (chain == "ethereum" and market_id_parts(raw_id) is not None)):
+            continue
+        identity = raw_id if chain == "solana" else raw_id.lower()
+        sides = _market_token_sides(row)
+        dex = row.get("dexId")
+        claim = (*sides, dex if isinstance(dex, str) else "")
+        previous = claims.get(identity, ("", "", ""))
+        if any(old and new and old != new for old, new in zip(previous, claim)):
+            conflicts.add(identity)
+        claims[identity] = tuple(old or new for old, new in zip(previous, claim))
+    return conflicts
+
+
+def _compared_market(row, source, chain, target, reads, depth, role):
+    pool_id = _market_pool_identity(row)
+    market_id = None if pool_id else _liquidity_market_id(row, source, target)
+    base, quote = _market_token_sides(row)
+    if not (pool_id or market_id) or base == quote or target not in (base, quote):
+        return None
+    retrieved_at, stale = _market_retrieval(row, reads)
+    market = {"role": role, "price_usd": _market_round(_price_of_target(row, target)),
+              "liquidity_usd": depth, "market_retrieved_at": retrieved_at}
+    market["pool_id" if pool_id else "market_id"] = pool_id or market_id
+    dex = _display_dex_id(row)
+    if isinstance(dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex):
+        market["dex"] = dex
+    side = row.get("quoteToken" if base == target else "baseToken") or {}
+    address = side.get("address")
+    if (_validated_chain_pool_id(address, chain) if chain == "solana" else _looks_evm(address)):
+        asset = {"address": address}
+        symbol = side.get("symbol")
+        if isinstance(symbol, str) and symbol:
+            asset["symbol"] = _ascii_safe(symbol)
+        market["paired_asset"] = asset
+    if (activity := _pool_trade_activity(row.get("txns"))) is not None:
+        market["trade_activity"] = activity
+    if (reserve := _liquidity_reserve_check(row)) is not None:
+        market["liquidity_reserve_check"] = reserve
+    if stale:
+        market["served_stale"] = True
+    return market
+
+
+def _market_comparison(current, pairs, source, target, reads):
+    """Summarize only qualified rows from the already loaded provider listing."""
+    if current is None:
+        return {"status": "unavailable", "reason": "no_usable_market"}
+    chain = _canonical_chain(current.get("chainId"))
+    unavailable = {"status": "unavailable", "reason": "current_identity_unconfirmed"}
+    if chain not in _KNOWN_CHAINS:
+        return unavailable
+    target = _market_address_key(target)
+    conflicts = (_dex_identity_conflicts(
+        [*pairs, *(row for row, _, _ in reads["rows"].values())], chain)
+        if source == "dexscreener" else set())
+    eligible = {}
+    selected = None
+    for row in _market_candidates(pairs, chain, target):
+        depth = _pair_liquidity(row)
+        role = "current" if row is current else "other"
+        market = _compared_market(row, source, chain, target, reads, depth, role)
+        if market is None:
+            continue
+        identity = market.get("pool_id") or market["market_id"]
+        if chain != "solana":
+            identity = identity.lower()
+        if identity in conflicts:
+            continue
+        if row is current:
+            selected = (identity, market)
+        else:
+            eligible.setdefault(identity, market)
+    if selected is None:
+        return unavailable
+    identity, market = selected
+    eligible.pop(identity, None)
+    shown = sorted(eligible, key=lambda key: (-eligible[key]["liquidity_usd"], key))[:2]
+    markets = [market, *(eligible[key] for key in shown)]
+    for row in markets:
+        row["liquidity_usd"] = _sig_round(row["liquidity_usd"])
+    return {"status": "available", "chain": chain, "source": source,
+            "eligible_other_markets": len(eligible), "shown_other_markets": len(shown),
+            "markets": markets}
+
+
 def _identified_drained_pool(pairs, scope, source, address, chain_hint):
     """Attach an identity only to a single, explicitly zero-valued observation."""
     if len(scope) != 1:
@@ -5380,7 +5481,8 @@ async def _known_balance_reading(payload, chain_hint, scoped_chain, market, pair
     return await known_address_balances.observe(cf_fetch, _CHAIN_RPC[chain], reading, tokens, reason)
 
 
-async def liquidity(address, chain_hint=None, *, include_known_address_balances=False):
+async def liquidity(address, chain_hint=None, *, include_known_address_balances=False,
+                    include_other_markets=False):
     """Liquidity snapshot. Same validation and pool-picking logic as assess."""
     address = validate_address(address)
     _begin_request()
@@ -5396,14 +5498,14 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     async def finish(payload, scoped_chain=None, market=None):
         result = _disclose_liquidity(payload, selection, scoped_chain)
         if market is not None:
-            _, retrieved_at = reads["rows"].get(id(market), (None, None))
-            if type(retrieved_at) in (int, float):
-                retrieved_at = datetime.fromtimestamp(retrieved_at, timezone.utc).isoformat(
-                    timespec="milliseconds").replace("+00:00", "Z")
+            retrieved_at, _ = _market_retrieval(market, reads)
             result["market_retrieved_at"] = retrieved_at
         if include_known_address_balances is True:
             result["known_address_balances"] = await _known_balance_reading(
                 result, requested_hint, scoped_chain, market, pairs or ())
+        if include_other_markets is True:
+            result["market_comparison"] = _market_comparison(
+                market if result["status"] == "ok" else None, pairs, source, address, reads)
         return result
 
     if pairs is None:
