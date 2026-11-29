@@ -6212,9 +6212,12 @@ def test_observed_absences_still_escalate_with_trades_elsewhere():
         answer = run(risk.assess(WETH, chain_hint=hint))
         check("T-012 %s: observed absence stays high" % label,
               answer["risk_level"] == "high", answer["risk_level"])
-        check("T-012 %s: no-trace finding is preserved" % label,
-              any(s["name"] == "Nothing about this token can be verified"
-                  for s in answer["signals"]), str([s["name"] for s in answer["signals"]]))
+        expected_escalation = ("Zero USD estimate and unverified sellability" if label == "drained after sells"
+                               else "Nothing about this token can be verified")
+        check("T-012 %s: the scope-specific high-risk escalation is preserved" % label,
+              any(s["name"] == expected_escalation and s["category"] == "no_liquidity"
+                  and s["severity"] == "critical" for s in answer["signals"]),
+              str([s["name"] for s in answer["signals"]]))
         if gap_expected:
             depth = next((g for g in (answer.get("evidence") or {}).get("data_gaps", [])
                           if g.get("dimension") == "liquidity"), {})
