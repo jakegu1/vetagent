@@ -797,17 +797,18 @@ class Default(WorkerEntrypoint):
         if request.method == "OPTIONS":
             return Response("", headers=_CORS, status=204)
 
+        # Preserve the raw path and query when redirecting the canonical HTTP host.
+        if (request.method in ("GET", "HEAD") and parsed.scheme == "http"
+                and parsed.netloc.lower() in ("vetagent.dev", "vetagent.dev:80")):
+            location = "https://vetagent.dev" + (urlsplit(request.url).path or "/")
+            if parsed.query:
+                location += "?" + parsed.query
+            return Response("", headers={"location": location}, status=308)
+
         if path == "/mcp":
             return await self._handle_mcp(request)
 
         if path == "/":
-            if (request.method in ("GET", "HEAD") and parsed.scheme == "http"
-                    and parsed.netloc.lower() in ("vetagent.dev", "vetagent.dev:80")
-                    and urlsplit(request.url).path in ("", "/")):
-                location = "https://vetagent.dev/"
-                if parsed.query:
-                    location += "?" + parsed.query
-                return Response("", headers={"location": location}, status=308)
             try:
                 with open(_LANDING_PATH, "r", encoding="utf-8") as f:
                     # no-cache, because this page's JavaScript identifies itself to our
