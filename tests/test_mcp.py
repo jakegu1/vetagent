@@ -3639,7 +3639,8 @@ def test_liquidity_tools_list_exposes_optional_activity_and_complete_identity():
     inputs = liquidity["inputSchema"]["properties"]
     opt_in = inputs.get("include_known_address_balances", {})
     check("liquidity preserves snapshot inputs and bounded comparison context beside the opt-in",
-          set(inputs) == {"address", "chain_hint", "comparison_context", "include_known_address_balances"}
+          set(inputs) == {"address", "chain_hint", "comparison_context", "include_known_address_balances",
+                          "include_other_markets"}
           and liquidity["inputSchema"]["required"] == ["address"]
           and input_context.get("maxItems") == 8
           and opt_in.get("type") == "boolean" and opt_in.get("default") is False)
@@ -4930,6 +4931,121 @@ def test_t123_unavailable_venue_never_uses_a_source_name_or_truncates_the_id():
     pair = assessed["evidence"]["best_pair"]
     check("T123 duplicate venue conflicts also stay unknown in a compact assessment",
           pair.get("dex") is None and "pool_id" not in pair, str(pair))
+
+
+def _t124_rows():
+    token = "0x" + "ae" * 20
+    quote = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+
+    def row(byte, usd, **extra):
+        return {"pairAddress": "0x" + byte * 20, "chainId": "base", "dexId": "uniswap",
+                "baseToken": {"address": token, "symbol": "TARGET"},
+                "quoteToken": {"address": quote, "symbol": "USD<img>"},
+                "priceUsd": "1", "priceNative": "1", "liquidity": {"usd": usd}, **extra}
+
+    return token, row
+
+
+def test_t124_market_comparison_is_bounded_and_opt_in_at_both_worker_routes():
+    token, row = _t124_rows()
+    primary = row("15", 100_000, txns={"h1": {"buys": 0, "sells": 0}, "h6": {"buys": 0, "sells": 0}})
+    capped = row("19", 50_000, liquidity={"usd": 50_000, "base": 9_700, "quote": 8_851.99},
+                 txns={"h1": {"buys": 2, "sells": 0}, "h6": {"buys": 2, "sells": 3}})
+    tie = row("20", 17_703.98)
+    later_tie = row("21", 17_703.98)
+    largest_other = row("22", 80_000)
+    invalid = dict(row("23", 90_000), pairAddress="0x123...")
+    conflict = row("24", 95_000)
+    rows = [primary, later_tie, tie, capped, capped, largest_other, invalid,
+            conflict, dict(conflict, dexId="aerodrome"), row("25", 250_000, priceUsd="2000"),
+            row("26", 0), row("27", 200_000, chainId="arbitrum"),
+            row("28", 0.001, liquidity={})]
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    at = [1795900000]
+    for surface in ("mcp", "http"):
+        args = {"address": token, "chain_hint": "base"}
+        with _t118_market_cache(at, {}, {url: (200, {"pairs": rows})}) as (calls, utc):
+            default = asyncio.run(_t092_worker_request(surface, "get_token_liquidity", args))
+            explicit_off = asyncio.run(_t092_worker_request(
+                surface, "get_token_liquidity", dict(args, include_other_markets=False)))
+            reply = asyncio.run(_t092_worker_request(
+                surface, "get_token_liquidity", dict(args, include_other_markets=True)))
+            market = reply.get("market_comparison", {})
+            shown = market.get("markets", [])
+            check("T124 %s default and false keep every field and supplier request" % surface,
+                  {k: v for k, v in reply.items() if k != "market_comparison"} == default == explicit_off
+                  and "market_comparison" not in default and calls == [url], str(reply))
+            check("T124 %s shows current and two alternatives with an eligible count" % surface,
+                  market.get("status") == "available" and market.get("chain") == "base"
+                  and market.get("source") == "dexscreener" and market.get("eligible_other_markets") == 4
+                  and market.get("shown_other_markets") == 2
+                  and [(m.get("role"), m.get("pool_id")) for m in shown] ==
+                  [("current", primary["pairAddress"]), ("other", largest_other["pairAddress"]),
+                   ("other", capped["pairAddress"])], str(market))
+            check("T124 %s rows report their own recognized depth and disjoint activity" % surface,
+                  len(shown) == 3 and shown[0]["trade_activity"] ==
+                  {"trades_last_1h": 0, "trades_prior_5h": 0}
+                  and shown[2]["trade_activity"] == {"trades_last_1h": 2, "trades_prior_5h": 3}
+                  and shown[2]["liquidity_usd"] == 17_703.98 and shown[2]["price_usd"] == 1
+                  and shown[2]["paired_asset"]["address"] == capped["quoteToken"]["address"]
+                  and shown[2]["market_retrieved_at"] == utc(at[0])
+                  and "liquidity_reserve_check" not in shown[2]
+                  and shown[1]["liquidity_reserve_check"] == "not_checkable", str(shown))
+            if surface == "mcp":
+                history = reply.get("comparison_context", [])
+                again = asyncio.run(_t092_worker_request(surface, "get_token_liquidity",
+                    dict(args, include_other_markets=True, comparison_context=history)))
+                check("T124 alternatives never enter the primary comparison context",
+                      len(history) == 1 and history[0]["best_pair_address"] == primary["pairAddress"]
+                      and again["comparison_context"] == history
+                      and again["comparison"]["reason"] == "no_new_market_data" and calls == [url])
+
+
+def test_t124_market_comparison_keeps_distinct_full_ids_and_per_row_time():
+    token, a, b = _t120_balancer_rows()
+    b = dict(b, priceUsd="2500", priceNative="2500", baseToken={"address": b["quoteToken"]["address"]},
+             quoteToken={"address": token})
+    prefix, _, _ = b["pairAddress"].split("-")
+    b["pairAddress"] = "-".join((prefix, b["baseToken"]["address"], token))
+    a["liquidity"]["usd"] = 55_000
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    chain = "https://api.dexscreener.com/token-pairs/v1/ethereum/" + token
+    old = 1795900000
+    at = [old + 20]
+    # A capped general listing triggers the existing supplementary request.
+    saturated = {"pairs": [a] + [dict(a, chainId="base")] * 29}
+    with _t118_market_cache(at, {url: (old, saturated)}, {chain: (200, [b])}) as (calls, utc):
+        reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            {"address": token, "chain_hint": "ethereum", "include_other_markets": True}))
+        comparison = reply.get("market_comparison", {})
+        markets = comparison.get("markets", [])
+        check("T124 distinct Balancer child markets keep their own timestamps and target price",
+              [m.get("market_id") for m in markets] == [a["pairAddress"], b["pairAddress"]]
+              and not any("pool_id" in m for m in markets)
+              and [m.get("market_retrieved_at") for m in markets] == [utc(old), utc(at[0])]
+              and markets[1].get("price_usd") == 1
+              and markets[1]["paired_asset"]["address"] == b["baseToken"]["address"] and calls == [chain],
+              str(reply))
+
+
+def test_t124_market_comparison_distinguishes_unavailable_from_observed_zero_alternatives():
+    token, row = _t124_rows()
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    for label, rows, reason in (
+        ("no estimate", [row("32", 0)], "no_usable_market"),
+        ("no current identity", [dict(row("33", 40_000), pairAddress="invalid")],
+         "current_identity_unconfirmed"),
+        ("only the current market is eligible", [row("34", 40_000), row("35", 0)], None),
+    ):
+        with _t118_market_cache([1795900000], {}, {url: (200, {"pairs": rows})}):
+            reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "chain_hint": "base", "include_other_markets": True}))
+        comparison = reply.get("market_comparison", {})
+        check("T124 " + label,
+              (comparison == {"status": "unavailable", "reason": reason} if reason else
+               comparison.get("status") == "available" and comparison.get("eligible_other_markets") == 0
+               and comparison.get("shown_other_markets") == 0 and len(comparison.get("markets", [])) == 1),
+              str(reply))
 
 
 def main():
