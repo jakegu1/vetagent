@@ -4670,13 +4670,25 @@ def _attach_network_selection(payload, selection, scoped_chain):
     payload["network_selection"] = selection
 
 
-async def _load_pairs(address, chain_hint, *, network_selection=None):
+async def _load_pairs(address, chain_hint, *, network_selection=None, only_source=None):
     """Load pairs. Returns (pairs, source).
 
     pairs is None when both sources failed, and also when DexScreener answered empty but
     the fallback could not be asked about a network the token might be on -- then source is
     `_UNCONFIRMED`. `[]` means every source asked answered, and none lists a pair.
     """
+    if only_source in ("coingecko", "geckoterminal"):
+        network = _GT_NETWORK[chain_hint]
+        path = "networks/%s/tokens/%s/pools" % (network, address)
+        for url, headers, source in _onchain_sources(path):
+            if source == only_source:
+                data = await _fetch_json(url, retries=0, headers=headers, mark_missing=True)
+                if data is NO_DATA:
+                    return [], source
+                rows = data.get("data") if isinstance(data, dict) else None
+                return _fallback_market_rows(rows, address, network), source
+        return None, only_source
+
     ds = await _fetch_json("https://api.dexscreener.com/latest/dex/tokens/%s" % address)
     home_unreadable, want = False, ""
     primary = None
@@ -4693,6 +4705,9 @@ async def _load_pairs(address, chain_hint, *, network_selection=None):
         if requested and not any(p["chainId"].lower() == requested for p in primary):
             pairs = await _preferred_network_pairs(primary, address, network_selection)
             if pairs is not None:
+                if only_source and network_selection.get("lookup") == "unconfirmed" and not any(
+                        p["chainId"].lower() == requested for p in pairs):
+                    return None, only_source
                 return pairs, "dexscreener"
             home_unreadable, want = True, requested
         else:
@@ -4701,6 +4716,9 @@ async def _load_pairs(address, chain_hint, *, network_selection=None):
             if not home_unreadable:
                 return pairs, "dexscreener"
         # The preferred chain could not be read. Try its existing market fallback.
+    if only_source == "dexscreener":
+        return (None if home_unreadable else primary), only_source
+
     # Fallback: GeckoTerminal. Network comes from chain_hint; eth is no longer hardcoded.
     networks = []
     if home_unreadable and _GT_NETWORK.get(want):
@@ -5571,7 +5589,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     reads = {"cache_at": {}, "rows": {}}
     tracking = _LIQUIDITY_MARKET_READS.set(reads)
     try:
-        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+        options = {"only_source": market_ref["source"]} if market_ref is not None else {}
+        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
     finally:
         _LIQUIDITY_MARKET_READS.reset(tracking)
 
@@ -5594,6 +5613,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
 
     if market_ref is not None:
         best, reason = _requested_market(market_ref, pairs, source, address, reads)
+        if reason == "market_not_observed" and _stale_hits():
+            reason = "source_unavailable"
         market_selection = {"status": "unavailable" if reason else "matched", "requested": market_ref}
         if reason:
             market_selection["reason"] = reason

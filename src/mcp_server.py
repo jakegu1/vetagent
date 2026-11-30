@@ -493,7 +493,7 @@ TOOLS = [
             "qualified markets from the same provider and returned network, with no additional upstream request. "
             "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
             "To recheck a particular market, pass market_ref with its chain, source and complete ID. "
-            "The existing listing must confirm the requested market. An unavailable selection never returns a substitute.\n"
+            "Only the requested provider's listing can confirm it. An unavailable selection carries a reason.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "

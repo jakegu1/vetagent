@@ -762,7 +762,7 @@
       if (ref && (value.market_selection || {}).status === 'unavailable') {
         var marketReasons = {
           source_changed: 'This lookup returned a different provider.',
-          source_unavailable: 'Market listings were unavailable.',
+          source_unavailable: 'A current listing from the requested provider was unavailable.',
           identity_unconfirmed: 'The listing did not verify the complete market identity.',
           market_not_observed: 'The requested market was not in the returned listings.'
         };

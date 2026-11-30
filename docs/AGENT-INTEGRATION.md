@@ -411,8 +411,12 @@ parameter with `market_source`, `pool_id` or `market_id`, and `market_dex` as ap
 market, including a confirmed market that now lacks a usable estimate. An
 `unavailable` selection carries a reason and leaves the prior market baseline
 available for a future recheck. The lookup can match eligible markets beyond the
-two displayed alternatives. It uses the existing listings and can return
-`market_not_observed` even when the provider has the pool elsewhere.
+two displayed alternatives. Exact rechecks read the requested provider's existing
+listings. A missing or failed provider yields `source_unavailable`.
+`market_not_observed` means the market did not appear in the usable listing.
+Conflicting or incomplete identity evidence can yield `identity_unconfirmed`.
+An old cached quote can be displayed with its original retrieval time. It does
+not update the comparison baseline.
 
 Set `include_known_address_balances: true` in MCP, or add
 `include_known_address_balances=true` to `GET /liquidity/{address}`.
