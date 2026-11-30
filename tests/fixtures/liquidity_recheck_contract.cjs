@@ -96,6 +96,34 @@ const cases = {
     assert.equal(b.requests.length, 4);
     assert.equal('market_ref' in b.requests.at(-1).body.params.arguments, false);
   },
+  async 'a matched pool explains why its reported depth could not be used'() {
+    const b = boot(), first = plain(replies[0]), value = first.result.structuredContent;
+    const ref = {chain: 'base', source: value.source, pool_id: value.best_pair_address, dex: 'uniswap'};
+    value.market_comparison = {status: 'available', chain: ref.chain, source: ref.source,
+      eligible_other_markets: 0, shown_other_markets: 0, markets: [
+        {role: 'current', pool_id: ref.pool_id, dex: ref.dex, liquidity_usd: 32124.75}]};
+    b.click().resolve(first); await tick();
+    const saved = b.saved.get(key);
+    b.nodes['liquidity-result'].fire('click', {
+      target: {closest: s => s === 'button[data-market-index]' ? {dataset: {marketIndex: '0'}} : null},
+      preventDefault() {}
+    });
+    const recheck = b.requests.at(-1), unpriced = plain(first), result = unpriced.result.structuredContent;
+    assert.deepEqual(recheck.body.params.arguments.market_ref, ref);
+    Object.assign(result, {status: 'unpriced', liquidity_usd: null, market_selection: {status: 'matched', requested: ref},
+      market_comparison: {status: 'unavailable'}, comparison: {reason: 'unusable_response'},
+      unpriced_reason: 'no_independently_priced_reserve',
+      note: 'The provider reported a USD estimate. Neither reserve asset could be priced independently.'});
+    recheck.resolve(unpriced); await tick();
+    assert.match(b.text(), /provider reported.*reserve.*independent/i);
+    assert.doesNotMatch(b.text(), /32,?124|Estimated change:/);
+    assert.equal(b.saved.get(key), saved);
+    delete result.unpriced_reason;
+    result.note = 'No usable USD liquidity estimate for the requested market.';
+    b.click(false).resolve(unpriced); await tick();
+    assert.match(b.text(), /No USD liquidity estimate/);
+    assert.doesNotMatch(b.text(), /reserve.*independent/i);
+  },
   async 'market comparison uses one request and keeps only the primary in history'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
     const pool = '0x' + 'ab'.repeat(20);

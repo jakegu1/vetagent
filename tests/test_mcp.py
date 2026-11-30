@@ -5477,6 +5477,89 @@ def test_t127_discovery_liquidity_handoff_needs_consistent_complete_identities()
             check("T127 " + label, all("liquidity_args" not in row for row in answer["pools"]), str(args))
 
 
+def test_t128_requested_pool_explains_only_a_credible_estimate_without_a_priced_reserve():
+    token = "2uF4Xh61rDwxnG9woyxsVQP7zuA6kLFpb3NvnRQeoiSd"
+    pool = "9xQeWvG816bUx9EPjHmaT23yvVMZ2XTF9VvHvHe3W6Yn"
+    other = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+    sol = "So11111111111111111111111111111111111111112"
+    url = "https://api.geckoterminal.com/api/v2/networks/solana/tokens/" + token + "/pools"
+    ref = {"chain": "solana", "source": "geckoterminal", "pool_id": pool, "dex": "test-dex"}
+    prior = {"status": "ok", "address": token, "best_pair_chain": "solana", "source": ref["source"],
+             "best_pair_address": pool, "liquidity_usd": 400, "checked_at": "2026-11-28T00:00:00Z"}
+    for label, raw, quote, requested, status, amount, explains in (
+            ("reported", "32124.75", other, pool, "unpriced", None, True),
+            ("credible floor", "0.000001", other, pool, "unpriced", None, True),
+            ("absent", None, other, pool, "unpriced", None, False),
+            ("malformed", "bad", other, pool, "unpriced", None, False),
+            ("below floor", "0.0000009", other, pool, "unpriced", None, False),
+            ("zero", "0", other, pool, "drained", 0, False),
+            ("anchor", "32124.75", sol, pool, "ok", 32124.8, False),
+            ("different pool", "32124.75", other, token, "unavailable", None, False)):
+        attrs = {"address": pool, "base_token_price_usd": "1"}
+        if raw is not None:
+            attrs["reserve_in_usd"] = raw
+        row = {"id": "solana_" + pool, "attributes": attrs, "relationships": {
+            "base_token": {"data": {"id": "solana_" + token}}, "quote_token": {"data": {"id": "solana_" + quote}},
+            "dex": {"data": {"id": ref["dex"], "type": "dex"}}}}
+        for interface in ("http", "mcp"):
+            target = dict(ref, pool_id=requested)
+            extra = ({"market_ref": target, "comparison_context": [prior]} if interface == "mcp" else
+                     {"market_source": ref["source"], "pool_id": requested, "market_dex": ref["dex"]})
+            with (_t118_market_cache([1796000000], {}, {url: (200, {"data": [row]})}) as (calls, _),
+                  _t126_provider_env(False)):
+                result = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    {"address": token, "chain_hint": "solana", **extra}))
+            name = "T128 " + interface + " " + label
+            selection = result.get("market_selection", {})
+            check(name + " preserves the matched source, observation and request count",
+                  calls == [url] and selection.get("requested") == target
+                  and selection.get("status") == ("unavailable" if requested != pool else "matched")
+                  and result.get("status") == status and result.get("liquidity_usd") == amount
+                  and (status != "unpriced" or "liquidity_usd" in result), str(result))
+            if explains:
+                note = result.get("note", "").lower()
+                check(name + " gives a specific reason without publishing the rejected amount",
+                      result.get("unpriced_reason") == "no_independently_priced_reserve"
+                      and "provider" in note and "independent" in note and "reserve" in note
+                      and raw not in json.dumps(result), str(result))
+            else:
+                check(name + " does not attribute this outcome to reserve pricing",
+                      "unpriced_reason" not in result and "independent" not in result.get("note", "").lower(),
+                      str(result))
+            if interface == "mcp" and status == "unpriced":
+                check(name + " leaves the earlier USD baseline alone",
+                      result["comparison_context"] == [prior] and "change_usd" not in result["comparison"])
+
+
+def test_t128_public_schema_explains_the_origin_of_discovery_liquidity():
+    tools = call({"jsonrpc": "2.0", "id": 128, "method": "tools/list"})["result"]["tools"]
+    schemas = {tool["name"]: tool["outputSchema"] for tool in tools}
+    liquidity = schemas["get_token_liquidity"]
+    reason = liquidity["properties"].get("unpriced_reason", {})
+    check("T128 callers can identify the optional unpriced reason",
+          "no_independently_priced_reserve" in reason.get("enum", [])
+          and "unpriced_reason" not in liquidity["required"])
+    row = schemas["find_new_hot_pools"]["properties"]["pools"]["items"]["properties"]
+    description = row["liquidity_usd"].get("description", "").lower()
+    check("T128 the discovery field identifies the provider listing as its source",
+          "listing" in description and "estimate" in description)
+
+
+def test_t128_unknown_reserve_identity_cannot_explain_an_unpriced_dexscreener_row():
+    token, make_row = _t124_rows()
+    nonanchor = "0x" + "fd" * 20
+    for quote, reason in ((nonanchor, "no_independently_priced_reserve"), ("", None), ("invalid", None)):
+        row = make_row("94", 400, quoteToken={"address": quote}, liquidity={"usd": 400, "base": 50, "quote": 50})
+        url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+        ref = {"source": "dexscreener", "chain": "base", "pool_id": row["pairAddress"]}
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [row]})}) as (calls, _):
+            result = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        check("T128 DexScreener needs both reserve identities to explain rejection: " + repr(quote),
+              result["status"] == "unpriced" and result.get("unpriced_reason") == reason and calls == [url],
+              str(result))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
