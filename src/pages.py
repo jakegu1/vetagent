@@ -708,7 +708,7 @@ and the <a href="https://raw.githubusercontent.com/jakegu1/vetagent/master/bench
 
 <h2>Who maintains VetAgent</h2>
 <p>The <a href="https://github.com/jakegu1/vetagent">VetAgent project</a> maintains
-this site and its open-source code. VetAgent at vetagent.dev is a pre-trade token
+this site and its software. VetAgent at vetagent.dev is a pre-trade token
 risk check for AI agents and is not affiliated with other products or services
 that use the VetAgent name.</p>
 <p>If a verdict looks wrong, <a href="https://github.com/jakegu1/vetagent/issues">open a GitHub issue</a>
