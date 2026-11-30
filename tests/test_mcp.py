@@ -5378,6 +5378,33 @@ def test_t126_original_provider_cache_and_explicit_zero_keep_their_boundaries():
               and last["comparison"].get("change_usd") == -10000 and calls == [url] * 4, str(last))
 
 
+def test_t126_capped_dex_listing_preserves_the_state_of_its_chain_supplement():
+    token, _row, ref, urls, other = _t126_listings()
+    ref = dict(ref, source="dexscreener")
+    exact = other["pairs"][0]
+    neighbor = dict(exact, pairAddress="0x" + "bd" * 20)
+    primary = urls["dexscreener"]
+    supplement = "https://api.dexscreener.com/token-pairs/v1/ethereum/" + token
+    for label, global_row, scoped, reason, count in (
+        ("failed", neighbor, (503, {}), "source_unavailable", 3),
+        ("bad envelope", neighbor, (200, {"data": []}), "source_unavailable", 1),
+        ("mixed evidence", neighbor, (200, [neighbor, {"chainId": "ethereum"}]), "source_unavailable", 1),
+        ("valid empty", neighbor, (200, []), "market_not_observed", 1),
+        ("valid list without the pool", neighbor, (200, [neighbor]), "market_not_observed", 1),
+        ("always observed", exact, (503, {}), None, 3),
+        ("found in the supplement", neighbor, (200, [exact]), None, 1),
+    ):
+        routes = {primary: (200, {"pairs": [global_row] * 30}), supplement: scoped}
+        with _t118_market_cache([1796000000], {}, routes) as (calls, _):
+            reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        selection = reply.get("market_selection", {})
+        outcome = (reply.get("liquidity_usd") is None and selection.get("reason") == reason if reason else
+                   reply.get("best_pair_address") == ref["pool_id"] and selection.get("status") == "matched")
+        check("T126 capped DexScreener listing " + label, outcome and calls == [primary] + [supplement] * count,
+              str((reply, calls)))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
