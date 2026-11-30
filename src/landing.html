@@ -653,6 +653,11 @@
       (samePoolID(link.chain, row.pool_link_id, link.pool) || samePoolID(link.chain, row.best_pair_address, link.pool));
   }
 
+  function sameLinkedTarget(row, other) {
+    return samePoolID(row.best_pair_chain, row.best_pair_address, other.best_pair_address) &&
+      sameAddress(row, other.address);
+  }
+
   function poolSpellingMatches(chain, spelling, canonical) {
     // DEX Screener can publish a lower-case Solana slug for a mixed-case pool ID.
     return canonicalPoolID(chain, canonical) && (samePoolID(chain, spelling, canonical) ||
@@ -850,13 +855,22 @@
         '</code><br>Provider: ' + esc(ref.source) + (ref.dex ? ' · Venue: ' + esc(ref.dex) : '') +
         '<br><button type="button" data-market-auto>Use automatic market</button></div>';
     }
-    var args = {address: link ? link.url : address, comparison_context: observations.filter(function (row) {
+    var prior = observations.filter(function (row) {
       if (link) { return linkedObservation(row, link); }
       return sameAddress(row, address) && (!chain || row.best_pair_chain === chain);
-    }).map(wireObservation)};
+    });
+    var bound = link && prior[0];
+    if (bound && !prior.every(function (row) { return sameLinkedTarget(bound, row); })) {
+      liquidityButton.disabled = false;
+      showLiquidity(submitted + 'Saved observations disagree about the pool or base token for this link. ' +
+        'Clear saved observations to start a new lookup.');
+      return;
+    }
+    var args = {address: link ? link.url : address, comparison_context: prior.map(wireObservation)};
     if (!link) { args.include_other_markets = true; }
     if (chain) { args.chain_hint = chain; }
     if (ref && !link) { args.market_ref = ref; }
+    if (bound) { args.market_ref = {chain: link.chain, source: bound.source, pool_id: bound.best_pair_address}; }
     if (includeBalances) { args.include_known_address_balances = true; }
     liquidityButton.disabled = true;
     showLiquidity(submitted + 'Checking liquidity\u2026');
@@ -880,6 +894,10 @@
         };
         showLiquidity(submitted + (linkReasons[(value.market_selection || {}).reason] ||
           'The response could not confirm the linked pool and its tokens.') + ' No new observation saved.');
+        return;
+      }
+      if (bound && !sameLinkedTarget(bound, value)) {
+        showLiquidity(submitted + 'The response did not match the saved pool and base token. No new observation saved.');
         return;
       }
       var selection = value.network_selection || {};

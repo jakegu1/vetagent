@@ -167,6 +167,7 @@ const cases = {
     assert.equal(reopened.requests.length, 0);
     const canonical = check(reopened, pool);
     assert.deepEqual(canonical.body.params.arguments.comparison_context, [row]);
+    assert.deepEqual(canonical.body.params.arguments.market_ref, {chain: 'solana', source, pool_id: pool});
     canonical.resolve(reply); await tick();
     assert.deepEqual(check(reopened, pool.toLowerCase()).body.params.arguments.comparison_context, [row]);
     const different = check(reopened, pool.replace('J', 'j'));
@@ -175,6 +176,28 @@ const cases = {
     different.resolve(reply); await tick();
     assert.doesNotMatch(reopened.text(), /Current estimate|Base token:|Baseline saved/);
     assert.equal(reopened.saved.get(key), saved);
+    const secondPool = pool.replace('J', 'j');
+    for (const [returnedPool, returnedBase] of [[secondPool, base], [pool, quote]]) {
+      const session = boot(b.saved);
+      const next = check(session, pool.toLowerCase());
+      assert.deepEqual(next.body.params.arguments.market_ref, {chain: 'solana', source, pool_id: pool});
+      const changed = plain(reply), answer = changed.result.structuredContent;
+      Object.assign(answer, {best_pair_address: returnedPool, address: returnedBase,
+        comparison_context: [{...row, best_pair_address: returnedPool, address: returnedBase}]});
+      answer.market_selection.requested.pool_id = returnedPool;
+      Object.assign(answer.pool_link_context, {base_address: returnedBase, quote_address: returnedBase === base ? quote : base});
+      next.resolve(changed); await tick();
+      assert.doesNotMatch(session.text(), /Current estimate|Base token:|Baseline saved/);
+      assert.match(session.text(), /No new observation/);
+      assert.equal(session.saved.get(key), saved);
+    }
+    const [marked] = JSON.parse(saved);
+    for (const conflicting of [{...marked, best_pair_address: secondPool}, {...marked, address: quote}]) {
+      const session = boot(new Map([[key, JSON.stringify([marked, conflicting])]]));
+      check(session, pool.toLowerCase());
+      assert.equal(session.requests.length, 0);
+      assert.match(session.text(), /saved observations disagree/i);
+    }
   },
   async 'a corrupted saved pool label cannot send another market observation'() {
     const row = replies[0].result.structuredContent.comparison_context[0];
