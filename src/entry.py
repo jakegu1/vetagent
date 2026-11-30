@@ -116,6 +116,7 @@ assess_token_risk(address, chain_hint?, verbose?)
 
 get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?, market_ref?)
   Price, 24h volume, pair count and chains for the primary trading pair.
+  A DEX Screener pool link in address looks up that pool and reports trades for its base token.
   On request, known_address_balances reports the selected pool and canonical zero/dead
   address balances at one checked block on Ethereum, BSC and Base.
   Check `status` first: ok | not_found | unpriced | drained | unavailable.
@@ -246,9 +247,11 @@ agents, no token addresses, nothing that identifies a person or a request.</stro
 observations in this browser's local storage: token address, chain, complete pool ID or a
 DexScreener market ID that includes both token addresses, provider, reply time, and USD
 liquidity estimate when available. Balancer market observations also include the trading
-venue. They stay after reopening this page.
-The most recent saved token and observed network prefill the inputs for another recheck;
-opening the page never sends a query automatically. Clearing restores the original example.
+venue. For a verified pool link, the browser also saves the pool identifier as it
+appears in the link. This lets it reopen a Solana link even when its spelling differs
+from the on-chain address. The browser omits this extra field from the observation
+history it sends to MCP. Reopening the page restores the last saved token or pool link
+and its network. A lookup starts when you request one. Clearing restores the original example.
 Only observations for the current token and selected network (or matching token across
 networks in Auto mode) are sent in the body of the next recheck. Other token observations
 stay in this browser. <strong>Clear saved observations</strong> removes this local history;
@@ -273,7 +276,9 @@ for the same reason. Same answer, same code path.</p>
 <h2>What reaches third parties</h2>
 <p>The providers we query depend on the tool, network and pool involved.</p>
 <ul>
-  <li>DexScreener &mdash; trading pairs, price, liquidity</li>
+  <li>DexScreener &mdash; trading pairs, price and liquidity. A pool-link lookup sends
+      the chain and pool identifier to DexScreener. URL query parameters and fragments
+      are discarded.</li>
   <li>CoinGecko (on-chain API) &mdash; liquidity fallback when DexScreener does not answer,
       and distinct-seller counts; requested with our own API key since 2026-09-15</li>
   <li>GeckoTerminal &mdash; the same fallback without a key, if CoinGecko does not answer;

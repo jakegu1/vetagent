@@ -157,6 +157,11 @@ always for a composite market ID. For REST, use the network parameter with
 <code>market_dex</code> as applicable. An exact recheck uses the named provider's
 existing listings. Check <code>market_selection</code> for a match, an unavailable
 provider, or a market that could not be verified in the listing.</p>
+<p>If you have a DEX Screener pool link, paste it on the homepage or pass it as
+<code>address</code> to MCP <code>get_token_liquidity</code>. VetAgent looks up
+that pool directly. The result identifies both tokens and reports buys and sells
+from the base token's perspective. If DEX Screener rate-limits the lookup, a
+current reading may be unavailable.</p>
 <p>To include balances at known addresses, set <code>include_known_address_balances</code>
 to <code>true</code> in <code>get_token_liquidity</code>, or add
 <code>include_known_address_balances=true</code> to <code>GET /liquidity/{address}</code>.
