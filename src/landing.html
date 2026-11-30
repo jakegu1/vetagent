@@ -849,24 +849,31 @@
   function checkWithCoinGecko(retry) {
     retry.started = true;
     var request = ++liquidityRequest, bound = retry.bound, chain = retry.link.chain;
-    var ref = {chain: chain, source: 'coingecko', pool_id: bound.best_pair_address};
+    var ref = {chain: chain, source: 'coingecko', pool_id: retry.pool};
     var scope = retry.submitted + '<div class="request-scope">Provider: CoinGecko' +
       '<br>Pool: <code>' + esc(ref.pool_id) + '</code>' +
-      '<br>Saved base token: <code>' + esc(bound.address) + '</code></div>';
-    var isolated = '<div class="rec">No cross-provider change calculated. The DEX Screener baseline was kept.</div>';
-    var unconfirmed = 'CoinGecko could not confirm this pool for the saved base token.';
+      (bound ? '<br>Saved base token: <code>' + esc(bound.address) + '</code>' : '') + '</div>';
+    var isolated = '<div class="rec">No cross-provider change calculated. ' +
+      (bound ? 'The DEX Screener baseline was kept.' : 'No observation was saved.') + '</div>';
+    var unconfirmed = bound ? 'CoinGecko could not confirm this pool for the saved base token.' :
+      'CoinGecko could not confirm this pool and its tokens.';
     liquidityButton.disabled = true;
     showLiquidity(scope + 'Checking CoinGecko\u2026');
-    fetchLiquidity({address: bound.address, chain_hint: chain, market_ref: ref}).then(function (value) {
+    var args = {address: 'https://dexscreener.com/' + chain + '/' + ref.pool_id,
+      chain_hint: chain, market_ref: ref};
+    fetchLiquidity(args).then(function (value) {
       if (request !== liquidityRequest) { return; }
       liquidityButton.disabled = false;
       var selection = value.market_selection || {}, requested = selection.requested || {};
-      var amount = value.liquidity_usd;
+      var amount = value.liquidity_usd, sides = value.pool_link_context || {};
+      var identifiedToken = typeof value.address === 'string' && typeof sides.base_address === 'string' &&
+        sameAddress(value, sides.base_address) && (!bound || sameAddress(value, bound.address)) &&
+        sides.target_side === 'base' && typeof sides.quote_address === 'string' && !!sides.quote_address &&
+        !samePoolID(chain, sides.base_address, sides.quote_address);
       var matched = selection.status === 'matched' && value.source === ref.source &&
         requested.source === ref.source && requested.chain === chain && value.best_pair_chain === chain &&
         samePoolID(chain, requested.pool_id, ref.pool_id) && samePoolID(chain, value.best_pair_address, ref.pool_id) &&
-        ((value.network_selection || {}).returned_chain || chain) === chain &&
-        typeof value.address === 'string' && sameAddress(value, bound.address);
+        ((value.network_selection || {}).returned_chain || chain) === chain && identifiedToken;
       var estimate;
       if (matched && value.status === 'ok' && Number.isFinite(amount) && amount > 0) {
         estimate = '<div>Liquidity estimate: ' + esc(usd(amount)) + '</div>';
@@ -889,7 +896,8 @@
       var observed = matched && value.market_retrieved_at ?
         '<div>Market retrieved by VetAgent: ' + esc(value.market_retrieved_at) + '</div>' : '';
       var stale = matched && value.served_stale ? '<div>This reply includes stale cached data.</div>' : '';
-      showLiquidity(scope + estimate + observed + stale + isolated);
+      var pair = matched ? '<div class="request-scope">' + poolSides(sides) + '</div>' : '';
+      showLiquidity(scope + pair + estimate + observed + stale + isolated);
     }).catch(function () {
       if (request !== liquidityRequest) { return; }
       liquidityButton.disabled = false;
@@ -958,14 +966,23 @@
           identity_unconfirmed: 'DEX Screener could not confirm the pool and its tokens.'
         };
         var failure = value.market_selection || {}, requested = failure.requested || {};
-        var limited = value.status === 'unavailable' && failure.status === 'unavailable' &&
-          failure.reason === 'source_unavailable' && failure.upstream_http_status === 429 &&
-          requested.source === 'dexscreener' && requested.chain === link.chain;
+        var expectedPool = bound ? bound.best_pair_address : link.pool;
+        var matchingLookup = requested.source === 'dexscreener' && requested.chain === link.chain &&
+          samePoolID(link.chain, requested.pool_id, expectedPool);
+        var limited = matchingLookup && value.status === 'unavailable' && failure.status === 'unavailable' &&
+          failure.reason === 'source_unavailable' && failure.upstream_http_status === 429;
         var message = limited ? 'DEX Screener rate-limited this pool lookup.' :
-          (linkReasons[failure.reason] || 'The response could not confirm the linked pool and its tokens.');
-        if (limited && bound && samePoolID(link.chain, requested.pool_id, bound.best_pair_address)) {
-          coinGeckoRetry = {link: link, formChain: chain, bound: bound, submitted: submitted};
+          ((matchingLookup && linkReasons[failure.reason]) || 'The response could not confirm the linked pool and its tokens.');
+        var targetPool = bound ? bound.best_pair_address : failure.coingecko_retry_pool_id;
+        var eligible = link.chain === 'ethereum' ? /^0x[0-9a-fA-F]{40}$/.test(targetPool || '') :
+          link.chain === 'solana' && canonicalPoolID(link.chain, targetPool) &&
+          targetPool !== targetPool.toLowerCase();
+        if (limited && eligible && samePoolID(link.chain, requested.pool_id, targetPool)) {
+          coinGeckoRetry = {link: link, formChain: chain, bound: bound, pool: targetPool, submitted: submitted};
           message += '<div><button type="button" data-coingecko-retry>Check this pool with CoinGecko</button></div>';
+        } else if (limited && !bound && link.chain === 'solana' && link.pool === link.pool.toLowerCase()) {
+          message += ' The Solana link does not confirm a canonical pool address. ' +
+            'Copy the full, case-sensitive pool address from DEX Screener and use it in the pool link.';
         }
         showLiquidity(submitted + message + ' No new observation saved.');
         return;

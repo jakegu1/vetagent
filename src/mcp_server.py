@@ -513,7 +513,9 @@ TOOLS = [
             "Only the requested provider's listing can confirm it. An unavailable selection carries a reason.\n"
             "Alternatively paste a full HTTPS DEX Screener pool link as address to read the linked pool directly. "
             "pool_link_context names both tokens; address, price and directional trades describe the base token. "
-            "Other markets are outside this single-pool lookup.\n"
+            "Other markets are outside this single-pool lookup. After a confirmed DEX Screener rate limit, "
+            "a coingecko_retry_pool_id can be used with an explicit CoinGecko market_ref to check that "
+            "complete linked address. Lower-case Solana page aliases require a previously verified identity.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -605,6 +607,8 @@ TOOLS = [
                                             "source_changed", "identity_unconfirmed"]},
                         "upstream_http_status": {"const": 429,
                             "description": "The DEX Screener pool-link request received HTTP 429."},
+                        "coingecko_retry_pool_id": {"type": "string",
+                            "description": "An exact linked pool address eligible for an explicit CoinGecko lookup."},
                     },
                 },
                 "known_address_balances": _KNOWN_ADDRESS_BALANCES,

@@ -248,6 +248,8 @@ def _note_market_rows(data, retrieved_at, stale=False):
         return
     containers = (data.get("pairs"), data.get("data")) if isinstance(data, dict) else (data,)
     for rows in containers:
+        if isinstance(rows, dict):
+            rows = [rows]  # A direct pool lookup returns one resource.
         if isinstance(rows, list):
             for row in rows:
                 if isinstance(row, dict):
@@ -5596,6 +5598,15 @@ async def _known_balance_reading(payload, chain_hint, scoped_chain, market, pair
     return await known_address_balances.observe(cf_fetch, _CHAIN_RPC[chain], reading, tokens, reason)
 
 
+def _coingecko_link_pool(chain, slug):
+    if chain == "ethereum" and _EVM_RE.fullmatch(slug):
+        return slug.lower()
+    # A lower-case DEX page key could be an alias for another Solana public key.
+    if chain == "solana" and slug != slug.lower():
+        return _validated_chain_pool_id(slug, chain)
+    return None
+
+
 def _dex_pool_link(value, chain_hint, ref):
     if not isinstance(value, str) or "://" not in value:
         return None
@@ -5614,6 +5625,12 @@ def _dex_pool_link(value, chain_hint, ref):
         slug = slug.lower()
     if ref is not None:
         expected = ref.get("pool_id") if isinstance(ref, dict) else None
+        if isinstance(ref, dict) and ref.get("source") == "coingecko":
+            pool = _coingecko_link_pool(chain, slug)
+            if (pool is None or not isinstance(expected, str) or _coingecko_link_pool(chain, expected) != pool
+                    or ref.get("chain") != chain or set(ref) != {"source", "chain", "pool_id"}):
+                raise ValueError("CoinGecko requires an exact Ethereum or Solana pool address.")
+            return chain, pool
         if (not _validated_chain_pool_id(expected, chain) or ref.get("chain") != chain
                 or ref.get("source") != "dexscreener" or set(ref) - {"pool_id", "chain", "source", "dex"}
                 or slug != expected and not ((chain != "solana" or page_slug) and slug == expected.lower())):
@@ -5651,6 +5668,29 @@ async def _read_dex_pool_link(chain, slug):
     return row, None
 
 
+async def _read_coingecko_pool_link(chain, pool):
+    net = _GT_NETWORK[chain]
+    for url, headers, source in _onchain_sources("networks/%s/pools/%s" % (net, _urlq(pool))):
+        if source == "coingecko":
+            response = await _fetch_json(url, headers=headers, mark_missing=True, retries=0)
+            break
+    else:
+        return None, "source_unavailable"
+    if response is NO_DATA:
+        return None, "market_not_observed"
+    raw = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(raw, dict):
+        return None, "source_unavailable"
+    attrs = raw.get("attributes")
+    if not isinstance(attrs, dict) or "address" not in attrs:
+        return None, "identity_unconfirmed"
+    claim = _discovery_pool_claim(raw.get("id"), attrs, raw.get("relationships"), net, {})
+    if not claim or _coingecko_link_pool(chain, claim[0]) != pool:
+        return None, "identity_unconfirmed"
+    rows = _fallback_market_rows([raw], claim[1][0], net)
+    return (rows[0], None) if rows else (None, "identity_unconfirmed")
+
+
 async def liquidity(address, chain_hint=None, *, include_known_address_balances=False,
                     include_other_markets=False, market_ref=None):
     """Liquidity snapshot. Same validation and pool-picking logic as assess."""
@@ -5661,16 +5701,24 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     try:
         if link:
             chain_hint, slug = link
-            source = "dexscreener"
-            row, reason = await _read_dex_pool_link(chain_hint, slug)
+            source = market_ref["source"] if market_ref is not None else "dexscreener"
+            if source == "coingecko":
+                row, reason = await _read_coingecko_pool_link(chain_hint, slug)
+            else:
+                row, reason = await _read_dex_pool_link(chain_hint, slug)
             if reason:
                 failed_lookup = {"status": "unavailable", "reason": reason,
                                  "requested": market_ref or {"source": source, "chain": chain_hint, "pool_id": slug}}
-                if (reason == "source_unavailable"
+                if (source == "dexscreener" and reason == "source_unavailable"
                         and _failure_detail(source).split()[:2] == [source, "429"]):
                     failed_lookup["upstream_http_status"] = 429
+                    retry_pool = _coingecko_link_pool(chain_hint, slug) if _onchain_key() else None
+                    if retry_pool:
+                        failed_lookup["coingecko_retry_pool_id"] = retry_pool
+                note = ("CoinGecko could not confirm the requested pool and its tokens." if source == "coingecko"
+                        else "Could not confirm the pool in the supplied DEX Screener link.")
                 return _disclosed({"address": "", "status": "unavailable", "market_selection": failed_lookup,
-                                   "note": "Could not confirm the pool in the supplied DEX Screener link."})
+                                   "note": note})
             address, _ = _market_token_sides(row)
             pairs = [row]
             if market_ref is None:
