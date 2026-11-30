@@ -5259,7 +5259,8 @@ def test_t126_explicit_quote_uses_only_the_requested_provider_in_both_routes():
             ref = dict(reference, source=source)
             extra = ({"market_ref": ref} if interface == "mcp" else
                      {"market_source": source, "pool_id": ref["pool_id"], "market_dex": ref["dex"]})
-            with _t118_market_cache([1796000000], {}, routes) as (calls, _), +                    patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+            with (_t118_market_cache([1796000000], {}, routes) as (calls, _),
+                  patch.dict(risk._ONCHAIN, {"key": "fixture"})):
                 reply = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
                     {"address": token, "chain_hint": "ethereum", **extra}))
                 check("T126 exact %s pin bypasses automatic provider choice (%s)" % (source, interface),
@@ -5267,7 +5268,8 @@ def test_t126_explicit_quote_uses_only_the_requested_provider_in_both_routes():
                       and reply.get("best_pair_address") == ref["pool_id"] and reply.get("best_pair_dex") == ref["dex"]
                       and reply.get("source") == source and reply.get("liquidity_usd") == 10000
                       and calls == [urls[source]], str((reply, calls)))
-    with _t118_market_cache([1796000000], {}, routes) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+    with (_t118_market_cache([1796000000], {}, routes) as (calls, _),
+          patch.dict(risk._ONCHAIN, {"key": "fixture"})):
         automatic = _t118_recheck(token, "ethereum", [])
         check("T126 automatic lookup retains the original provider order and estimate",
               automatic.get("source") == "dexscreener" and automatic.get("liquidity_usd") == 60000
@@ -5294,7 +5296,8 @@ def test_t126_source_failure_missing_market_and_bad_identity_stay_distinct():
         ("duplicate contradiction", (200, {"data": [row, twin]}), "fixture", "identity_unconfirmed"),
     ):
         routes = {urls["dexscreener"]: (200, other), urls["coingecko"]: upstream}
-        with _t118_market_cache([1796000000], {}, routes) as (calls, _), +                patch.dict(risk._ONCHAIN, {"key": key}):
+        with (_t118_market_cache([1796000000], {}, routes) as (calls, _),
+              patch.dict(risk._ONCHAIN, {"key": key})):
             reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
                 {"address": token, "market_ref": ref}))
         check("T126 original provider distinguishes " + label,
@@ -5302,7 +5305,8 @@ def test_t126_source_failure_missing_market_and_bad_identity_stay_distinct():
               and reply.get("market_selection", {}).get("reason") == reason
               and "best_pair_address" not in reply and calls == ([urls["coingecko"]] if key else []),
               str((reply, calls)))
-    with _t118_market_cache([1796000000], {}, {}) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+    with (_t118_market_cache([1796000000], {}, {}) as (calls, _),
+          patch.dict(risk._ONCHAIN, {"key": "fixture"})):
         async def timed_out(url, **_opts):
             calls.append(url)
             raise TimeoutError
@@ -5312,8 +5316,9 @@ def test_t126_source_failure_missing_market_and_bad_identity_stay_distinct():
         check("T126 one actual timeout never triggers a retry or another provider",
               answer["market_selection"]["reason"] == "source_unavailable"
               and calls == [urls["coingecko"]], str((answer, calls)))
-    with _t118_market_cache([1796000000], {}, {urls["dexscreener"]: (429, {}),
-            urls["coingecko"]: (200, {"data": [row]})}) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+    with (_t118_market_cache([1796000000], {}, {urls["dexscreener"]: (429, {}),
+            urls["coingecko"]: (200, {"data": [row]})}) as (calls, _),
+          patch.dict(risk._ONCHAIN, {"key": "fixture"})):
         dex = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
             {"address": token, "market_ref": dict(ref, source="dexscreener")}))
         check("T126 explicit DexScreener outage does not open another provider",
@@ -5333,7 +5338,8 @@ def test_t126_original_provider_cache_and_explicit_zero_keep_their_boundaries():
     def recheck(context):
         return asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
             dict(args, comparison_context=context)))
-    with _t118_market_cache(at, cache, routes) as (calls, utc), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+    with (_t118_market_cache(at, cache, routes) as (calls, utc),
+          patch.dict(risk._ONCHAIN, {"key": "fixture"})):
         first = recheck([prior])
         history = first["comparison_context"]
         check("T126 a different provider's earlier record is not an amount baseline",
