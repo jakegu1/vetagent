@@ -4633,13 +4633,19 @@ async def _complete_home_chain(pairs, address, chain_hint, saturated=False):
         if not want:
             return pairs, False, ""
     listed, _ = await _read_dex_chain_pairs(want, address)
+    valid = None
     if isinstance(listed, list):
         valid = [p for p in listed if _dex_market_pair_usable(p, address, want)]
-        if valid or not listed:
-            seen = {(p.get("pairAddress") or "").lower() for p in pairs
-                    if (p.get("chainId") or "").lower() == want}
-            extra = [p for p in valid if (p.get("pairAddress") or "").lower() not in seen]
-            return pairs + extra, False, want
+    if valid is None or len(valid) != len(listed):
+        # An exact hit in the initial listing can still be used. A miss cannot
+        # establish absence when the supplementary evidence was incomplete.
+        if (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+            reads["incomplete_chain_listing"] = True
+    if valid or listed == []:
+        seen = {(p.get("pairAddress") or "").lower() for p in pairs
+                if (p.get("chainId") or "").lower() == want}
+        extra = [p for p in valid if (p.get("pairAddress") or "").lower() not in seen]
+        return pairs + extra, False, want
     on_home = any((p.get("chainId") or "").lower() == want for p in pairs
                   if isinstance(p, dict))
     return pairs, not on_home, want
@@ -5613,7 +5619,7 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
 
     if market_ref is not None:
         best, reason = _requested_market(market_ref, pairs, source, address, reads)
-        if reason == "market_not_observed" and _stale_hits():
+        if reason == "market_not_observed" and (_stale_hits() or reads.get("incomplete_chain_listing")):
             reason = "source_unavailable"
         market_selection = {"status": "unavailable" if reason else "matched", "requested": market_ref}
         if reason:
