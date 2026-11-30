@@ -5596,21 +5596,91 @@ async def _known_balance_reading(payload, chain_hint, scoped_chain, market, pair
     return await known_address_balances.observe(cf_fetch, _CHAIN_RPC[chain], reading, tokens, reason)
 
 
+def _dex_pool_link(value, chain_hint, ref):
+    if not isinstance(value, str) or "://" not in value:
+        return None
+    match = re.fullmatch(r"(?i:https://(?:www\.)?dexscreener\.com)/([a-z]+)/([A-Za-z0-9]+)/?(?:[?#][^\s]*)?", value)
+    if not match or len(value) > 2048:
+        raise ValueError("Use a complete HTTPS DEX Screener pool link.")
+    chain, slug = match.groups()
+    # DEX Screener also publishes lowercased Solana page slugs. These are
+    # lookup keys only. The reply must identify its canonical pool address.
+    page_slug = chain == "solana" and re.fullmatch(r"[a-z1-9]{32,44}", slug)
+    if chain not in _KNOWN_CHAINS or not (_validated_chain_pool_id(slug, chain) or page_slug):
+        raise ValueError("Use a supported network and a complete pool ID in the DEX Screener link.")
+    if chain_hint is not None and (not isinstance(chain_hint, str) or _canonical_chain(chain_hint) != chain):
+        raise ValueError("The DEX Screener link and chain_hint must identify the same network.")
+    if chain != "solana":
+        slug = slug.lower()
+    if ref is not None:
+        expected = ref.get("pool_id") if isinstance(ref, dict) else None
+        if (not _validated_chain_pool_id(expected, chain) or ref.get("chain") != chain
+                or ref.get("source") != "dexscreener" or set(ref) - {"pool_id", "chain", "source", "dex"}
+                or slug != expected and not ((chain != "solana" or page_slug) and slug == expected.lower())):
+            raise ValueError("The DEX Screener link and market_ref must identify the same pool.")
+        if "dex" in ref and not (isinstance(ref["dex"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", ref["dex"])):
+            raise ValueError("market_ref.dex must be a complete trading venue ID.")
+    return chain, slug
+
+
+async def _read_dex_pool_link(chain, slug):
+    data = await _fetch_json("https://api.dexscreener.com/latest/dex/pairs/%s/%s" % (chain, slug))
+    if not isinstance(data, dict) or "pairs" not in data:
+        return None, "source_unavailable"
+    rows = data["pairs"]
+    if (rows is None or rows == []) and not data.get("pair"):
+        return None, "source_unavailable" if _stale_hits() else "market_not_observed"
+    if not isinstance(rows, list):
+        return None, "source_unavailable"
+    if len(rows) != 1 or not _dex_market_pair_usable(rows[0], None, chain):
+        return None, "identity_unconfirmed"
+    row = rows[0]
+    pool = _market_pool_identity(row)
+    if not pool or data.get("pair") is not None and data["pair"] != row:
+        return None, "identity_unconfirmed"
+    if chain == "solana":
+        published_slug = pool.lower() == slug and row.get("url") == "https://dexscreener.com/solana/" + slug
+        if pool != slug and not published_slug:
+            return None, "identity_unconfirmed"
+    elif pool.lower() != slug:
+        return None, "identity_unconfirmed"
+    base, quote = _market_token_sides(row)
+    if (base == quote or not all(_validated_chain_pool_id(side, chain) if chain == "solana"
+                                 else _EVM_RE.fullmatch(side) for side in (base, quote))):
+        return None, "identity_unconfirmed"
+    return row, None
+
+
 async def liquidity(address, chain_hint=None, *, include_known_address_balances=False,
                     include_other_markets=False, market_ref=None):
     """Liquidity snapshot. Same validation and pool-picking logic as assess."""
-    address = validate_address(address)
-    if market_ref is not None:
-        _validate_market_ref(market_ref, address, chain_hint)
-        chain_hint = market_ref["chain"]
     _begin_request()
-    requested_hint = chain_hint
-    chain_hint, selection = _market_network_preference(address, chain_hint)
+    link = _dex_pool_link(address, chain_hint, market_ref)
     reads = {"cache_at": {}, "rows": {}}
     tracking = _LIQUIDITY_MARKET_READS.set(reads)
     try:
-        options = {"only_source": market_ref["source"]} if market_ref is not None else {}
-        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
+        if link:
+            chain_hint, slug = link
+            source = "dexscreener"
+            row, reason = await _read_dex_pool_link(chain_hint, slug)
+            if reason:
+                return _disclosed({"address": "", "status": "unavailable",
+                                   "market_selection": {"status": "unavailable", "reason": reason,
+                                       "requested": market_ref or {"source": source, "chain": chain_hint, "pool_id": slug}},
+                                   "note": "Could not confirm the pool in the supplied DEX Screener link."})
+            address, _ = _market_token_sides(row)
+            pairs = [row]
+            if market_ref is None:
+                market_ref = {"source": source, "chain": chain_hint, "pool_id": row["pairAddress"]}
+        address = validate_address(address)
+        if market_ref is not None:
+            _validate_market_ref(market_ref, address, chain_hint)
+            chain_hint = market_ref["chain"]
+        requested_hint = chain_hint
+        chain_hint, selection = _market_network_preference(address, chain_hint)
+        if not link:
+            options = {"only_source": market_ref["source"]} if market_ref is not None else {}
+            pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
     finally:
         _LIQUIDITY_MARKET_READS.reset(tracking)
 
@@ -5623,6 +5693,13 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         if market is not None:
             retrieved_at, _ = _market_retrieval(market, reads)
             result["market_retrieved_at"] = retrieved_at
+            if link:
+                base, quote = _market_token_sides(market)
+                result["pool_link_context"] = {
+                    "base_address": base, "quote_address": quote,
+                    "base_symbol": _ascii_safe(market["baseToken"].get("symbol")),
+                    "quote_symbol": _ascii_safe(market["quoteToken"].get("symbol")), "target_side": "base",
+                }
         conflicts = set()
         if result["status"] == "ok" and market is not None:
             if source == "dexscreener":
@@ -5636,8 +5713,11 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
             result["known_address_balances"] = await _known_balance_reading(
                 result, requested_hint, scoped_chain, market, pairs or ())
         if include_other_markets is True:
-            result["market_comparison"] = _market_comparison(
-                market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
+            if link:
+                result["market_comparison"] = {"status": "unavailable", "reason": "direct_pool_lookup"}
+            else:
+                result["market_comparison"] = _market_comparison(
+                    market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
         return result
 
     if market_ref is not None:

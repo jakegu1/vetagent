@@ -5673,7 +5673,7 @@ def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
               "priceUsd": "1", "liquidity": {"usd": 10_000}}
     for label, link, body, status, reason in (
         ("official lowercase slug", slug, {"pairs": [market]}, "ok", None),
-        ("unpublished case variant", slug[:-3]+"sP7", {"pairs": [market]}, "unavailable", "identity_unconfirmed"),
+        ("unpublished case variant", "https://dexscreener.com/solana/"+pool[:-2]+"p7", {"pairs": [market]}, "unavailable", "identity_unconfirmed"),
         ("unconfirmed lowercase slug", slug, {"pairs": [dict(market, url="")]}, "unavailable", "identity_unconfirmed"),
         ("wrong chain", slug, {"pairs": [dict(market, chainId="base")]}, "unavailable", "identity_unconfirmed"),
         ("unverified token", slug, {"pairs": [dict(market, quoteToken={"address": "bad"})]}, "unavailable", "identity_unconfirmed"),
@@ -5697,6 +5697,27 @@ def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
         check("DEX link " + label, actual.get("status") == status and selection.get("reason") == reason
               and (actual.get("best_pair_address") == pool if reason is None else "liquidity_usd" not in actual)
               and calls == ["https://api.dexscreener.com/latest/dex/pairs/solana/" + link.rsplit("/",1)[1]], str(actual))
+
+
+def test_bad_dex_pool_links_never_query_an_upstream():
+    pool = "0x" + "ab" * 20
+    link = "https://dexscreener.com/base/" + pool
+    cases = [
+        (link.replace("https", "http"), None, None), (link.replace(".com", ".com.invalid"), None, None),
+        (link.replace("dexscreener", "name@dexscreener"), None, None), (link + "/extra", None, None),
+        (link.replace("/base/", "/unknown/"), None, None), (link, "ethereum", None),
+        (link, None, {"chain": "base", "source": "dexscreener", "pool_id": "0x" + "ac" * 20}),
+    ]
+    for value, hint, ref in cases:
+        async def no_network(*args, **kwargs):
+            raise AssertionError("unexpected upstream request")
+        with patch.object(risk, "_fetch_json", no_network):
+            try:
+                asyncio.run(risk.liquidity(value, hint, market_ref=ref))
+            except ValueError:
+                continue
+            raise AssertionError("invalid or conflicting link accepted")
+    check("unrecognized link hosts, paths, chains and conflicting references are rejected before lookup", True)
 
 
 def main():

@@ -164,7 +164,7 @@ _MARKET_COMPARISON_SCHEMA = {
     "required": ["status"],
     "properties": {
         "status": {"enum": ["available", "unavailable"]},
-        "reason": {"enum": ["no_usable_market", "current_identity_unconfirmed"]},
+        "reason": {"enum": ["no_usable_market", "current_identity_unconfirmed", "direct_pool_lookup"]},
         "chain": {"type": "string"},
         "source": {"type": "string"},
         "eligible_other_markets": {"type": "integer", "minimum": 0},
@@ -511,6 +511,9 @@ TOOLS = [
             "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
             "To recheck a particular market, pass market_ref with its chain, source and complete ID. "
             "Only the requested provider's listing can confirm it. An unavailable selection carries a reason.\n"
+            "Alternatively paste a full HTTPS DEX Screener pool link as address to read the linked pool directly. "
+            "pool_link_context names both tokens; address, price and directional trades describe the base token. "
+            "Other markets are outside this single-pool lookup.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -551,7 +554,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "address": {"type": "string", "description": "Token contract address"},
+                "address": {"type": "string", "description": "Token contract address or full HTTPS DEX Screener pool link."},
                 "chain_hint": {"type": "string",
                                "description": "Optional network preference; inspect network_selection if returned."},
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
@@ -585,6 +588,13 @@ TOOLS = [
                 "best_pair_market_id": _DEXSCREENER_MARKET_ID,
                 "trade_activity": _TRADE_ACTIVITY_SCHEMA,
                 "target_token_trades": _TARGET_TOKEN_TRADES_SCHEMA,
+                "pool_link_context": {
+                    "type": "object", "description": "Verified base and quote token identities for a pasted pool link.",
+                    "required": ["base_address", "quote_address", "base_symbol", "quote_symbol", "target_side"],
+                    "properties": {"base_address": {"type": "string"}, "quote_address": {"type": "string"},
+                                   "base_symbol": {"type": "string"}, "quote_symbol": {"type": "string"},
+                                   "target_side": {"enum": ["base"]}},
+                },
                 "market_comparison": _MARKET_COMPARISON_SCHEMA,
                 "market_selection": {
                     "type": "object", "required": ["status", "requested"],
