@@ -627,7 +627,8 @@ TOOLS = [
             "the exact discovered pool or authorize a trade. evidence.pool_link compares the final "
             "displayed market with the source-reported pool of the adopted simulator response, "
             "not the discovered or alerted pool. same does not prove that the discovered pool "
-            "was simulated or that any simulation succeeded."
+            "was simulated or that any simulation succeeded. For a liquidity observation of the exact "
+            "discovered pool, pass liquidity_args unchanged to get_token_liquidity when present."
         ),
         "inputSchema": {
             "type": "object",
@@ -729,6 +730,17 @@ TOOLS = [
                                                "Check returned evidence.chain_searched against chain_hint before use.",
                                 "properties": {"address": {"type": "string"}, "chain_hint": {"type": "string"}},
                                 "required": ["address", "chain_hint"],
+                                "additionalProperties": False,
+                            },
+                            "liquidity_args": {
+                                "type": "object",
+                                "description": "Pass unchanged to get_token_liquidity to recheck the discovered pool "
+                                               "with the same provider. Omitted without a consistent pool and token identity.",
+                                "properties": {
+                                    "address": {"type": "string"}, "chain_hint": {"type": "string"},
+                                    "market_ref": _MARKET_REF_SCHEMA,
+                                },
+                                "required": ["address", "chain_hint", "market_ref"],
                                 "additionalProperties": False,
                             },
                             "kind": {"type": "string", "enum": ["new", "trending"]},

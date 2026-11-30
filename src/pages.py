@@ -650,6 +650,11 @@ requested network. Even when the network matches, the verdict alone cannot estab
 whether the discovered pool was tested. No sell test
 runs on Solana. If the verdict is <a href="/unknown">unknown</a>, keep
 automated action paused.</p>
+<h2>Recheck the pool shown in a discovery row</h2>
+<p>When the row includes <code>liquidity_args</code>, pass it unchanged to
+<code>get_token_liquidity</code>. This requests the discovered pool from the provider
+that listed it. Check <code>market_selection</code> to see whether the provider could
+confirm the same pool on the recheck.</p>
 <h2>Discovery fields</h2>
 <p>These tables use the same schema as the MCP server's <code>tools/list</code>.</p>
 <details><summary>Request fields</summary>%s</details>

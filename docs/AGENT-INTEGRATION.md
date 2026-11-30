@@ -150,6 +150,14 @@ When `network_selection` is present, it reports the requested scope, observed ma
 and outcome of the extra lookup. A foreign market can still return a rating for its
 own network, named in the recommendation. Assessment selects a primary pool of its own.
 
+To recheck the discovered pool, pass its optional `liquidity_args` unchanged to
+`get_token_liquidity`. It contains the base token `address`, canonical `chain_hint`,
+and a `market_ref` from the provider that listed the pool. With HTTP, use
+`GET /liquidity/{address}` with `chain_hint`, `market_source` and `pool_id`, and set
+`market_dex` when the reference includes `dex`. Check `market_selection` for the
+result of the exact-pool lookup. Rows with incomplete or conflicting pool identity
+may omit `liquidity_args`.
+
 After checking that the discovered row has `assessment_args`, use the existing local
 adapter to enforce the returned-chain check:
 
