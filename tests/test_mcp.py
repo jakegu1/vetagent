@@ -5228,6 +5228,144 @@ def test_t125_conflicting_zero_and_positive_rows_cannot_claim_a_drain():
               and drained["comparison"].get("change_usd") == -25_080 and calls == [url] * 4, str(drained))
 
 
+def _t126_listings():
+    token = "0x6b175474e89094c44da98b954eedeac495271d0f"
+    quote = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+    pool = "0x" + "16" * 32
+    dex = "uniswap-v4-ethereum"
+    row = {"id": "eth_" + pool,
+           "attributes": {"address": pool, "base_token_price_usd": "1", "reserve_in_usd": "10000"},
+           "relationships": {"base_token": {"data": {"id": "eth_" + token}},
+                             "quote_token": {"data": {"id": "eth_" + quote}},
+                             "dex": {"data": {"id": dex, "type": "dex"}}}}
+    reference = {"chain": "ethereum", "source": "coingecko", "pool_id": pool, "dex": dex}
+    root = "networks/eth/tokens/" + token + "/pools"
+    urls = {"dexscreener": "https://api.dexscreener.com/latest/dex/tokens/" + token,
+            "coingecko": "https://api.coingecko.com/api/v3/onchain/" + root,
+            "geckoterminal": "https://api.geckoterminal.com/api/v2/" + root}
+    other_source = {"pairs": [{"chainId": "ethereum", "dexId": dex, "pairAddress": pool,
+                              "baseToken": {"address": token}, "quoteToken": {"address": quote},
+                              "priceUsd": "1", "liquidity": {"usd": 60000}}]}
+    return token, row, reference, urls, other_source
+
+
+def test_t126_explicit_quote_uses_only_the_requested_provider_in_both_routes():
+    token, row, reference, urls, other = _t126_listings()
+    routes = {urls["dexscreener"]: (200, other),
+              urls["coingecko"]: (200, {"data": [row]}),
+              urls["geckoterminal"]: (200, {"data": [row]})}
+    for interface in ("mcp", "http"):
+        for source in ("coingecko", "geckoterminal"):
+            ref = dict(reference, source=source)
+            extra = ({"market_ref": ref} if interface == "mcp" else
+                     {"market_source": source, "pool_id": ref["pool_id"], "market_dex": ref["dex"]})
+            with _t118_market_cache([1796000000], {}, routes) as (calls, _), +                    patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+                reply = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    {"address": token, "chain_hint": "ethereum", **extra}))
+                check("T126 exact %s pin bypasses automatic provider choice (%s)" % (source, interface),
+                      reply.get("market_selection") == {"status": "matched", "requested": ref}
+                      and reply.get("best_pair_address") == ref["pool_id"] and reply.get("best_pair_dex") == ref["dex"]
+                      and reply.get("source") == source and reply.get("liquidity_usd") == 10000
+                      and calls == [urls[source]], str((reply, calls)))
+    with _t118_market_cache([1796000000], {}, routes) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+        automatic = _t118_recheck(token, "ethereum", [])
+        check("T126 automatic lookup retains the original provider order and estimate",
+              automatic.get("source") == "dexscreener" and automatic.get("liquidity_usd") == 60000
+              and calls == [urls["dexscreener"]], str((automatic, calls)))
+
+
+def test_t126_source_failure_missing_market_and_bad_identity_stay_distinct():
+    token, row, ref, urls, other = _t126_listings()
+    gone = copy.deepcopy(row)
+    gone["id"] = "eth_0x" + "ab" * 20
+    gone["attributes"]["address"] = gone["id"].split("_")[1]
+    twin = copy.deepcopy(row)
+    twin["relationships"]["dex"]["data"]["id"] = "other-venue"
+    wrong_network = copy.deepcopy(row)
+    wrong_network["id"] = wrong_network["id"].replace("eth_", "base_")
+    for label, upstream, key, reason in (
+        ("limit", (429, {}), "fixture", "source_unavailable"),
+        ("failed", (503, {}), "fixture", "source_unavailable"),
+        ("not configured", (200, {"data": [row]}), None, "source_unavailable"),
+        ("404", (404, {}), "fixture", "market_not_observed"),
+        ("empty", (200, {"data": []}), "fixture", "market_not_observed"),
+        ("absent from listing", (200, {"data": [gone]}), "fixture", "market_not_observed"),
+        ("wrong network", (200, {"data": [wrong_network]}), "fixture", "source_unavailable"),
+        ("duplicate contradiction", (200, {"data": [row, twin]}), "fixture", "identity_unconfirmed"),
+    ):
+        routes = {urls["dexscreener"]: (200, other), urls["coingecko"]: upstream}
+        with _t118_market_cache([1796000000], {}, routes) as (calls, _), +                patch.dict(risk._ONCHAIN, {"key": key}):
+            reply = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        check("T126 original provider distinguishes " + label,
+              reply["status"] == "unavailable" and reply.get("liquidity_usd") is None
+              and reply.get("market_selection", {}).get("reason") == reason
+              and "best_pair_address" not in reply and calls == ([urls["coingecko"]] if key else []),
+              str((reply, calls)))
+    with _t118_market_cache([1796000000], {}, {}) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+        async def timed_out(url, **_opts):
+            calls.append(url)
+            raise TimeoutError
+        with patch.object(risk, "cf_fetch", timed_out):
+            answer = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        check("T126 one actual timeout never triggers a retry or another provider",
+              answer["market_selection"]["reason"] == "source_unavailable"
+              and calls == [urls["coingecko"]], str((answer, calls)))
+    with _t118_market_cache([1796000000], {}, {urls["dexscreener"]: (429, {}),
+            urls["coingecko"]: (200, {"data": [row]})}) as (calls, _), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+        dex = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            {"address": token, "market_ref": dict(ref, source="dexscreener")}))
+        check("T126 explicit DexScreener outage does not open another provider",
+              dex["market_selection"]["reason"] == "source_unavailable"
+              and calls == [urls["dexscreener"]], str((dex, calls)))
+
+
+def test_t126_original_provider_cache_and_explicit_zero_keep_their_boundaries():
+    token, row, ref, urls, other = _t126_listings()
+    at = [1796000000]
+    url = urls["coingecko"]
+    cache = {}
+    routes = {url: (200, {"data": [row]}), urls["dexscreener"]: (200, other)}
+    prior = {"status": "ok", "best_pair_chain": "ethereum", "best_pair_address": ref["pool_id"],
+             "address": token, "source": "dexscreener", "checked_at": "2026-11-29T00:00:00Z", "liquidity_usd": 42000}
+    args = {"address": token, "market_ref": ref}
+    def recheck(context):
+        return asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+            dict(args, comparison_context=context)))
+    with _t118_market_cache(at, cache, routes) as (calls, utc), +            patch.dict(risk._ONCHAIN, {"key": "fixture"}):
+        first = recheck([prior])
+        history = first["comparison_context"]
+        check("T126 a different provider's earlier record is not an amount baseline",
+              first.get("source") == "coingecko" and first["comparison"]["status"] != "compared"
+              and len(history) == 2 and prior in history and calls == [url], str(first))
+        at[0] += 2
+        repeat = recheck(history)
+        check("T126 fresh cache keeps the original timestamp and sends no request",
+              repeat.get("market_retrieved_at") == utc(at[0] - 2) and repeat["comparison_context"] == history
+              and repeat["comparison"].get("reason") == "no_new_market_data" and calls == [url], str(repeat))
+        at[0] += 70
+        routes[url] = (503, {})
+        stale = recheck(history)
+        check("T126 stale original quote is disclosed without changing its baseline",
+              stale.get("liquidity_usd") == 10000 and "served_stale" in stale and calls == [url] * 2
+              and stale["comparison"].get("reason") == "stale_response"
+              and stale["comparison_context"] == history, str(stale))
+        cache[url] = (at[0] - 70, {"data": []})
+        old_absence = recheck(history)
+        check("T126 an old empty listing after a failed refresh cannot establish present absence",
+              old_absence["market_selection"]["reason"] == "source_unavailable"
+              and old_absence["comparison_context"] == history and calls == [url] * 3, str(old_absence))
+        drained = copy.deepcopy(row)
+        drained["attributes"]["reserve_in_usd"] = "0"
+        routes[url] = (200, {"data": [drained]})
+        at[0] += 70
+        last = recheck(history)
+        check("T126 a fresh verified zero can use only the original provider's earlier amount",
+              last["status"] == "drained" and last.get("liquidity_usd") == 0 and last.get("source") == "coingecko"
+              and last["comparison"].get("change_usd") == -10000 and calls == [url] * 4, str(last))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
