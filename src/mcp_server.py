@@ -524,7 +524,7 @@ TOOLS = [
             "never asserts that reserves, prices or an exit trade were independently verified. "
             "'unavailable' means the upstream request failed, which does NOT mean the "
             "token has no liquidity. 'not_found' means no trading pair exists for this "
-            "address at all. 'unpriced' means pairs exist but no source has costed them, "
+            "address at all. 'unpriced' means pairs exist but no usable USD estimate is available, "
             "so liquidity_usd is null and the depth is unknown -- this is NOT a report of "
             "zero liquidity. 'drained' means the USD liquidity estimates for the returned market "
             "scope are zero, including estimates capped by reserve evidence. A drained result "
@@ -581,6 +581,10 @@ TOOLS = [
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
                 "comparison": _COMPARISON_SCHEMA,
                 "liquidity_usd": {"type": ["number", "null"]},
+                "unpriced_reason": {
+                    "type": "string", "enum": ["no_independently_priced_reserve"],
+                    "description": "The requested market matched. The provider reported a USD estimate, "
+                                   "but VetAgent cannot price either reserve asset independently."},
                 "liquidity_reserve_check": {
                     "type": "string", "enum": ["not_checkable"],
                     "description": "The positive upstream estimate was retained, but its "
@@ -745,7 +749,9 @@ TOOLS = [
                             },
                             "kind": {"type": "string", "enum": ["new", "trending"]},
                             "price_usd": {"type": ["number", "null"]},
-                            "liquidity_usd": {"type": ["number", "null"]},
+                            "liquidity_usd": {"type": ["number", "null"],
+                                              "description": "USD liquidity estimate from the provider's listing. "
+                                                             "A recheck of this pool may return unpriced."},
                             "volume_24h_usd": {"type": ["number", "null"]},
                             "trade_activity": _TRADE_ACTIVITY_SCHEMA,
                             "pool_age_days": {"type": ["integer", "null"]},

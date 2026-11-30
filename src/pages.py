@@ -654,7 +654,9 @@ automated action paused.</p>
 <p>When the row includes <code>liquidity_args</code>, pass it unchanged to
 <code>get_token_liquidity</code>. This requests the discovered pool from the provider
 that listed it. Check <code>market_selection</code> to see whether the provider could
-confirm the same pool on the recheck.</p>
+confirm the same pool on the recheck. The discovery row shows the listing provider's
+USD liquidity estimate. A matched recheck can return <code>unpriced</code> if VetAgent
+cannot price either reserve asset independently.</p>
 <h2>Discovery fields</h2>
 <p>These tables use the same schema as the MCP server's <code>tools/list</code>.</p>
 <details><summary>Request fields</summary>%s</details>

@@ -838,6 +838,10 @@
         estimate = '<div>No trading pair was found.</div>';
       } else if (value.status === 'unpriced' && (ref || value.best_pair_market_id) && validLiquidityIdentity(value)) {
         estimate = '<div>No USD liquidity estimate for this market.</div>';
+        if (ref && (value.market_selection || {}).status === 'matched' &&
+            value.unpriced_reason === 'no_independently_priced_reserve') {
+          estimate += '<div>' + esc(value.note) + '</div>';
+        }
       } else if (value.status === 'drained') {
         var marketZero = value.best_pair_market_id && validLiquidityIdentity(value);
         estimate = value.liquidity_usd === 0 && (value.best_pair_address || marketZero) &&

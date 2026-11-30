@@ -5335,6 +5335,19 @@ def _liquidity_identity(row, source, address):
     return {}
 
 
+def _matched_unpriced_detail(pair):
+    stated = _stated_liquidity(pair)
+    if (stated is not None and stated >= _MIN_CREDIBLE_DEPTH_USD
+            and _independent_depth_cap(pair) is None):
+        chain = pair["chainId"]
+        if all(_validated_chain_pool_id(side, chain) if chain == "solana" else _looks_evm(side)
+               for side in _market_token_sides(pair)):
+            return {"unpriced_reason": "no_independently_priced_reserve",
+                    "note": "The provider reported a USD estimate, but VetAgent cannot price "
+                            "either reserve asset independently."}
+    return {"note": "No usable USD liquidity estimate for the requested market."}
+
+
 def _market_venue_id(row):
     dex = _display_dex_id(row)
     if isinstance(dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", dex):
@@ -5645,7 +5658,7 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
                 identity["best_pair_dex"] = dex
             return await finish({"address": address, "status": "unpriced", "liquidity_usd": None,
                                  "pairs_total": len(pairs), "best_pair_chain": chain_hint, "source": source,
-                                 "note": "No usable USD liquidity estimate for the requested market.", **identity},
+                                 **_matched_unpriced_detail(best), **identity},
                                 chain_hint, best)
 
     if pairs is None:

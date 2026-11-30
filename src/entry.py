@@ -119,7 +119,8 @@ get_token_liquidity(address, chain_hint?, comparison_context?, include_known_add
   On request, known_address_balances reports the selected pool and canonical zero/dead
   address balances at one checked block on Ethereum, BSC and Base.
   Check `status` first: ok | not_found | unpriced | drained | unavailable.
-  `unpriced` means nobody costed the pools, not that liquidity is zero.
+  `unpriced` means no usable USD depth. An exact recheck can include unpriced_reason
+  when the provider reported an estimate and VetAgent cannot price either reserve asset independently.
 
 find_new_hot_pools(chain?, limit?, listing?)
   Default listing=mixed scans new then trending. For active-pool queries use
