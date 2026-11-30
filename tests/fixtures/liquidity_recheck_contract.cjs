@@ -59,6 +59,32 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'token buys and sells stay with each market and require complete measured windows'() {
+    const b = boot(), reply = plain(replies[0]), row = reply.result.structuredContent;
+    row.trade_activity = {trades_last_1h: 8, trades_prior_5h: 11};
+    row.target_token_trades = {buys_last_1h: 0, sells_last_1h: 8, buys_prior_5h: 7, sells_prior_5h: 4};
+    row.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 1, shown_other_markets: 1, markets: [
+        {role: 'other', pool_id: '0x' + 'bc'.repeat(20), liquidity_usd: 777,
+          trade_activity: {trades_last_1h: 3, trades_prior_5h: 11},
+          target_token_trades: {buys_last_1h: 2, sells_last_1h: 1, buys_prior_5h: 8, sells_prior_5h: 3}}]};
+    b.click().resolve(reply); await tick();
+    const [primary, comparison] = b.text().split('Compare markets');
+    assert.match(primary, /queried token/i);
+    assert.match(primary, /0 buys[^<]*8 sells/i);
+    assert.match(primary, /7 buys[^<]*4 sells/i);
+    assert.match(primary, /your wallet|a particular wallet/i);
+    assert.match(comparison, /2 buys[^<]*1 sells/i);
+    assert.match(comparison, /8 buys[^<]*3 sells/i);
+    assert.doesNotMatch(comparison, /0 buys/);
+    delete row.market_comparison;
+    for (const invalid of ['0', 2, null]) {
+      row.target_token_trades.buys_last_1h = invalid;
+      b.click().resolve(reply); await tick();
+      assert.match(b.text(), /Last 1 hour: 8/);
+      assert.doesNotMatch(b.text(), /[0-9] buys/i);
+    }
+  },
   async 'a verified alternative can be selected, rechecked again and released back to automatic selection'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
     const pool = '0x' + 'ef'.repeat(32);

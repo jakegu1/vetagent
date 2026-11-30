@@ -5561,6 +5561,76 @@ def test_t128_unknown_reserve_identity_cannot_explain_an_unpriced_dexscreener_ro
               str(result))
 
 
+def test_target_token_trade_windows_on_both_liquidity_routes():
+    token, row = _t124_rows()
+    primary = row("a9", 50000, txns={"h1": {"buys": 0, "sells": 6}, "h6": {"buys": 12, "sells": 8}})
+    alternative = row("b9", 30000, txns={"h1": {"buys": 7, "sells": 1}, "h6": {"buys": 9, "sells": 5}})
+    alternative["quoteToken"], alternative["baseToken"] = alternative["baseToken"], alternative["quoteToken"]
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    first = {"buys_last_1h": 0, "sells_last_1h": 6, "buys_prior_5h": 12, "sells_prior_5h": 2}
+    second = {"buys_last_1h": 1, "sells_last_1h": 7, "buys_prior_5h": 4, "sells_prior_5h": 2}
+    ref = {"chain": "base", "source": "dexscreener", "pool_id": alternative["pairAddress"]}
+    for interface in ("mcp", "http"):
+        for selected in (False, True):
+            args = {"address": token, "chain_hint": "base", "include_other_markets": True}
+            if selected:
+                args.update({"market_ref": ref} if interface == "mcp" else
+                            {"market_source": ref["source"], "pool_id": ref["pool_id"]})
+            with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [primary, alternative]})}) as (calls, _):
+                answer = asyncio.run(_t092_worker_request(interface, "get_token_liquidity", args))
+            current, other = (second, first) if selected else (first, second)
+            comparison = answer.get("market_comparison", {}).get("markets", [])
+            check("target token trades belong to the selected pool and each alternative on " + interface,
+                  answer.get("target_token_trades") == current
+                  and [r.get("target_token_trades") for r in comparison] == [current, other]
+                  and calls == [url], str(answer))
+
+    for label, changed, totals in (
+            ("missing quote", dict(primary, quoteToken={}), True),
+            ("wrong chain address format", dict(primary, quoteToken={"address": "So11111111111111111111111111111111111111112"}), True),
+            ("trailing newline", dict(primary, quoteToken={"address": primary["quoteToken"]["address"] + "\n"}), True),
+            ("identical sides", dict(primary, quoteToken=primary["baseToken"]), True),
+            ("missing pool", dict(primary, pairAddress="truncated"), True),
+            ("invalid counters", dict(primary, txns={"h1": {"buys": False, "sells": 6}, "h6": {"buys": 12, "sells": 8}}), False),
+            ("inconsistent counters", dict(primary, txns={"h1": {"buys": 9, "sells": 6}, "h6": {"buys": 4, "sells": 23}}), False)):
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [changed]})}) as (calls, _):
+            answer = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity", {"address": token}))
+        check("uncertain direction retains only verified totals: " + label,
+              "target_token_trades" not in answer and ("trade_activity" in answer) == totals and calls == [url])
+    conflict = dict(primary, quoteToken={"address": "0x" + "55" * 20})
+    with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [primary, conflict]})}):
+        answer = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity", {"address": token}))
+    check("conflicting pool identities retain the primary total only",
+          answer.get("trade_activity") == {"trades_last_1h": 6, "trades_prior_5h": 14}
+          and "target_token_trades" not in answer)
+
+
+def test_target_token_trade_windows_gecko_quote_and_schema():
+    raw = _load("t111_gecko_token_pools.json")["base"]["listing"]
+    target = raw["relationships"]["quote_token"]["data"]["id"].rsplit("_", 1)[1]
+    raw["attributes"]["transactions"].update(h1={"buys": 455, "sells": 483}, h6={"buys": 2376, "sells": 2330})
+    ref = {"chain": "base", "source": "geckoterminal", "pool_id": raw["attributes"]["address"]}
+    url = "https://api.geckoterminal.com/api/v2/networks/base/tokens/" + target + "/pools"
+    for interface in ("mcp", "http"):
+        args = ({"market_ref": ref} if interface == "mcp" else
+                {"pool_id": ref["pool_id"], "market_source": ref["source"]})
+        with _t118_market_cache([1796000000], {}, {url: (200, {"data": [raw]})}) as (calls, _):
+            reply = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                {"address": target, "chain_hint": "base", **args}))
+        check("Gecko token-pools quote trades are already target oriented on " + interface,
+              reply.get("target_token_trades") == {"buys_last_1h": 455, "sells_last_1h": 483,
+                                                   "buys_prior_5h": 1921, "sells_prior_5h": 1847}
+              and calls == [url], str(reply))
+    tools = {tool["name"]: tool["outputSchema"] for tool in mcp_server.TOOLS}
+    liquidity = tools["get_token_liquidity"]["properties"]
+    compared = liquidity["market_comparison"]["properties"]["markets"]["items"]["properties"]
+    discovery = tools["find_new_hot_pools"]["properties"]["pools"]["items"]["properties"]
+    schema = liquidity.get("target_token_trades", {})
+    check("liquidity and comparison describe the optional target directions separately from discovery totals",
+          set(schema.get("required", [])) == {"buys_last_1h", "sells_last_1h", "buys_prior_5h", "sells_prior_5h"}
+          and schema == compared.get("target_token_trades") and "target_token_trades" not in discovery)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
