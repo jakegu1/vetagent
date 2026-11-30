@@ -703,8 +703,8 @@ missing evidence.</p>
 <h2>How we measure accuracy</h2>
 <p>The <a href="/method">method page</a> explains how we compare verdicts with
 independently labeled examples and where the tool falls short. The repository
-publishes the <a href="https://github.com/jakegu1/vetagent/blob/master/bench/results.md">benchmark results</a>
-and the <a href="https://github.com/jakegu1/vetagent/blob/master/bench/run_benchmark.py">harness that produces them</a>.</p>
+publishes the <a href="https://raw.githubusercontent.com/jakegu1/vetagent/master/bench/results.md">benchmark results</a>
+and the <a href="https://raw.githubusercontent.com/jakegu1/vetagent/master/bench/run_benchmark.py">harness that produces them</a>.</p>
 
 <h2>Who maintains VetAgent</h2>
 <p>The <a href="https://github.com/jakegu1/vetagent">VetAgent project</a> maintains
