@@ -5405,6 +5405,78 @@ def test_t126_capped_dex_listing_preserves_the_state_of_its_chain_supplement():
               str((reply, calls)))
 
 
+def test_t127_discovery_arguments_recheck_the_original_pool_in_both_routes():
+    token, row, reference, urls, other = _t126_listings()
+    row["attributes"]["name"] = "DAI / WETH"
+    for interface in ("mcp", "http"):
+        for source in ("coingecko", "geckoterminal"):
+            outcomes = {("coingecko", "trending"): _t031_reply(
+                {"data": [row] if source == "coingecko" else None}),
+                ("geckoterminal", "trending"): _t031_reply({"data": [row]})}
+            _, _, discovery, state = _t090_route(interface,
+                {"chain": "ethereum", "listing": "trending"}, outcomes, key="fixture-cg-demo-key")
+            ref = dict(reference, source=source)
+            found = discovery["pools"][0]
+            args = found.get("liquidity_args")
+            expected = {"address": token, "chain_hint": "ethereum", "market_ref": ref}
+            expected_scan = [("coingecko", "trending")]
+            if source == "geckoterminal":
+                expected_scan.append(("geckoterminal", "trending"))
+            check("T127 discovery emits exact usable arguments from the actual provider",
+                  args == expected and _t031_trace(state) == expected_scan
+                  and found["assessment_args"] == {"address": token, "chain_hint": "ethereum"},
+                  str((interface, source, args, _t031_trace(state))))
+            if args:
+                if interface == "http":
+                    args = {"address": args["address"], "chain_hint": args["chain_hint"],
+                            "market_source": ref["source"], "pool_id": ref["pool_id"], "market_dex": ref["dex"]}
+                with (_t118_market_cache([1796000000], {}, {urls[source]: (200, {"data": [row]}),
+                                                          urls["dexscreener"]: (200, other)}) as (calls, _),
+                      _t126_provider_env(True)):
+                    answer = asyncio.run(_t092_worker_request(interface, "get_token_liquidity", args))
+                check("T127 following the discovered pool returns its observation with one provider call",
+                      answer.get("market_selection") == {"status": "matched", "requested": ref}
+                      and answer.get("best_pair_address") == ref["pool_id"]
+                      and answer.get("liquidity_usd") == 10000 and calls == [urls[source]],
+                      str((interface, source, answer, calls)))
+
+
+def test_t127_discovery_liquidity_handoff_needs_consistent_complete_identities():
+    from copy import deepcopy
+
+    _, evm, _, _, _ = _t126_listings()
+    pool = "2uF4Xh61rDwxnG9woyxsVQP7zuA6kLFpb3NvnRQeoiSd"
+    base = "So11111111111111111111111111111111111111112"
+    quote = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    sol = {"id": "solana_" + pool, "attributes": {"address": pool},
+           "relationships": {"base_token": {"data": {"id": "solana_" + base}},
+                             "quote_token": {"data": {"id": "solana_" + quote}}}}
+    evm_conflict = deepcopy(evm)
+    evm_conflict["relationships"]["dex"]["data"]["id"] = "other-venue"
+    pool_conflict = deepcopy(evm)
+    pool_conflict["id"] = "eth_0x" + "92" * 32
+    sol_conflict = deepcopy(sol)
+    sol_conflict["attributes"]["address"] = "2Uf4Xh61rDwxnG9woyxsVQP7zuA6kLFpb3NvnRQeoiSd"
+    sol_wrong_family = deepcopy(sol)
+    sol_wrong_family["relationships"]["quote_token"]["data"]["id"] = "solana_" + "z" * 44
+    for label, chain, new, trending, expected in (
+            ("Solana case and optional venue", "solana", [sol], [sol], pool),
+            ("Solana different case", "solana", [sol_conflict], [], None),
+            ("Solana invalid decoded length", "solana", [sol_wrong_family], [], None),
+            ("same provider conflicting venue", "ethereum", [evm], [evm_conflict], None),
+            ("conflicting explicit pool address", "ethereum", [evm], [pool_conflict], None),
+    ):
+        _, _, answer, _ = _t090_route("mcp", {"chain": chain},
+            {("geckoterminal", "new"): _t031_reply({"data": new}),
+             ("geckoterminal", "trending"): _t031_reply({"data": trending})})
+        args = answer["pools"][0].get("liquidity_args")
+        if expected:
+            check("T127 " + label, args == {"address": base, "chain_hint": chain,
+                  "market_ref": {"chain": chain, "source": "geckoterminal", "pool_id": expected}}, str(args))
+        else:
+            check("T127 " + label, all("liquidity_args" not in row for row in answer["pools"]), str(args))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
