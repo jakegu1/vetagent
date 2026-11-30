@@ -5729,6 +5729,36 @@ def test_bad_dex_pool_links_never_query_an_upstream():
     check("unrecognized link hosts, paths, chains and conflicting references are rejected before lookup", True)
 
 
+
+def test_linked_pool_only_marks_an_observed_dex_http_429():
+    pool = "0x" + "ab" * 20
+    link = "https://dexscreener.com/ethereum/" + pool
+    url = "https://api.dexscreener.com/latest/dex/pairs/ethereum/" + pool
+    ref = {"chain": "ethereum", "source": "dexscreener", "pool_id": pool}
+
+    async def no_wait(_):
+        return None
+
+    for label, code, body, reason, marker_value, attempts in (
+        ("plain HTTP 429", 429, "Cloudflare error 1015", "source_unavailable", 429, 1),
+        ("structured HTTP 429", 429, {"error_code": 1015}, "source_unavailable", 429, 1),
+        ("other HTTP status", 503, {"error_code": 429}, "source_unavailable", None, 3),
+        ("error body only", 200, {"status": {"error_code": 429}}, "source_unavailable", None, 1),
+        ("successful empty listing", 200, {"pairs": []}, "market_not_observed", None, 1),
+        ("ambiguous identity", 200, {"pairs": [{}, {}]}, "identity_unconfirmed", None, 1),
+    ):
+        args = {"address": link, "market_ref": ref, "comparison_context": []}
+        with (_t118_market_cache([1796200000], {}, {url: (code, body)}) as (calls, _),
+              patch.object(risk.asyncio, "sleep", no_wait)):
+            reply = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "get_token_liquidity", "arguments": args}})
+        reading = reply["result"]["structuredContent"]
+        selection = reading["market_selection"]
+        check("linked DEX lookup distinguishes " + label,
+              reading["status"] == "unavailable" and selection["requested"] == ref
+              and selection["reason"] == reason and selection.get("upstream_http_status") == marker_value
+              and calls == [url] * attempts and reading["comparison_context"] == [], str((reading, calls)))
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
