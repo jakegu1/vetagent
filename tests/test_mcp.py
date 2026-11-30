@@ -5759,6 +5759,66 @@ def test_linked_pool_only_marks_an_observed_dex_http_429():
               and selection["reason"] == reason and selection.get("upstream_http_status") == marker_value
               and calls == [url] * attempts and reading["comparison_context"] == [], str((reading, calls)))
 
+
+def test_exact_coingecko_pool_link_checks_both_tokens_before_showing_an_estimate():
+    for chain, net, pool, base, quote in (
+        ("ethereum", "eth", "0x" + "ab" * 20,
+         "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"),
+        ("solana", "solana", "FDrY5i5kuadZ1ik8gPS26qjj9Rw9mpufXMegGC2HNSP7",
+         "8J69rbLTzWWgUJziFY8jeu5tDwEPBwUz4pKBMr5rpump", "So11111111111111111111111111111111111111112"),
+    ):
+        link = "https://dexscreener.com/" + chain + "/" + pool
+        dex_url = "https://api.dexscreener.com/latest/dex/pairs/" + chain + "/" + pool
+        cg_url = "https://api.coingecko.com/api/v3/onchain/networks/" + net + "/pools/" + pool
+        row = {"id": net + "_" + pool, "attributes": {"address": pool, "name": "BASE / QUOTE",
+               "reserve_in_usd": "12000", "base_token_price_usd": "1"},
+               "relationships": {"base_token": {"data": {"id": net + "_" + base}},
+                                 "quote_token": {"data": {"id": net + "_" + quote}}}}
+        ref = {"chain": chain, "source": "coingecko", "pool_id": pool}
+
+        def from_mcp(args, url, code, body, key):
+            with (_t118_market_cache([1796200000], {}, {url: (code, body)}) as (calls, _),
+                  patch.dict(risk._ONCHAIN, {"key": key})):
+                reply = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "get_token_liquidity", "arguments": args}})
+            return reply["result"].get("structuredContent", {}), calls
+
+        limited, calls = from_mcp({"address": link}, dex_url, 429, {}, "fixture-demo-key")
+        check("direct DEX 429 exposes a canonical CoinGecko retry target on " + chain,
+              calls == [dex_url] and limited["market_selection"].get("coingecko_retry_pool_id") == pool,
+              str((limited, calls)))
+        args = {"address": link, "chain_hint": chain, "market_ref": ref}
+        for label, code, body, key, reason in (
+            ("matched", 200, {"data": row}, "fixture-demo-key", None),
+            ("conflicting id", 200, {"data": dict(row, id=net + "_" + quote)}, "fixture-demo-key",
+             "identity_unconfirmed"),
+            ("ambiguous sides", 200, {"data": dict(row, relationships={
+                "base_token": row["relationships"]["base_token"],
+                "quote_token": row["relationships"]["base_token"]})}, "fixture-demo-key", "identity_unconfirmed"),
+            ("empty", 404, {}, "fixture-demo-key", "market_not_observed"),
+            ("upstream error", 503, {}, "fixture-demo-key", "source_unavailable"),
+            ("no configuration", 500, {}, "", "source_unavailable"),
+        ):
+            reply, calls = from_mcp(args, cg_url, code, body, key)
+            selection = reply.get("market_selection", {})
+            accepted = (reply.get("status") == "ok" and reply.get("source") == "coingecko"
+                        and reply.get("best_pair_address") == pool and reply.get("address") == base
+                        and reply.get("liquidity_usd") == 12000 and bool(reply.get("market_retrieved_at"))
+                        and reply["pool_link_context"]["base_address"] == base
+                        and reply["pool_link_context"]["quote_address"] == quote)
+            check("CoinGecko exact pool " + chain + " " + label,
+                  calls == ([cg_url] if key else []) and selection.get("requested") == ref
+                  and (accepted if reason is None else
+                       reply.get("status") == "unavailable" and selection.get("reason") == reason),
+                  str((reply, calls)))
+
+        if chain == "solana":
+            alias = pool.lower()
+            limited, calls = from_mcp({"address": "https://dexscreener.com/solana/" + alias},
+                "https://api.dexscreener.com/latest/dex/pairs/solana/" + alias, 429, {}, "fixture-demo-key")
+            check("DEX-only Solana alias carries no cold CoinGecko retry target",
+                  len(calls) == 1 and limited["market_selection"].get("coingecko_retry_pool_id") is None)
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
