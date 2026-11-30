@@ -969,10 +969,12 @@
         var expectedPool = bound ? bound.best_pair_address : link.pool;
         var matchingLookup = requested.source === 'dexscreener' && requested.chain === link.chain &&
           samePoolID(link.chain, requested.pool_id, expectedPool);
-        var limited = matchingLookup && value.status === 'unavailable' && failure.status === 'unavailable' &&
+        var unavailable = value.status === 'unavailable' && failure.status === 'unavailable';
+        var linkedFailure = unavailable && (matchingLookup || !('requested' in failure));
+        var limited = unavailable && matchingLookup &&
           failure.reason === 'source_unavailable' && failure.upstream_http_status === 429;
         var message = limited ? 'DEX Screener rate-limited this pool lookup.' :
-          ((matchingLookup && linkReasons[failure.reason]) || 'The response could not confirm the linked pool and its tokens.');
+          ((linkedFailure && linkReasons[failure.reason]) || 'The response could not confirm the linked pool and its tokens.');
         var targetPool = bound ? bound.best_pair_address : failure.coingecko_retry_pool_id;
         var eligible = link.chain === 'ethereum' ? /^0x[0-9a-fA-F]{40}$/.test(targetPool || '') :
           link.chain === 'solana' && canonicalPoolID(link.chain, targetPool) &&

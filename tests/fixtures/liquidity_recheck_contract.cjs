@@ -120,6 +120,27 @@ const cases = {
     assert.equal(b.requests.length, 2);
     assert.match(b.text(), /DEX Screener pool link/i);
   },
+  async 'CoinGecko retry requires a matching DEX rate limit on an eligible chain'() {
+    const pool = '0x' + '19'.repeat(20), other = '0x' + '28'.repeat(20);
+    for (const [chain, http, echo, offered] of [
+      ['ethereum', 429, pool, true], ['ethereum', 429, other, false],
+      ['ethereum', 429, null, false], ['ethereum', 503, pool, false],
+      ['base', 429, pool, false],
+    ]) {
+      const b = boot(), missing = plain(replies[0]);
+      const selection = {status: 'unavailable', reason: 'source_unavailable',
+        upstream_http_status: http, coingecko_retry_pool_id: echo || pool};
+      if (echo) selection.requested = {chain, source: 'dexscreener', pool_id: echo};
+      Object.assign(missing.result.structuredContent, {status: 'unavailable', market_selection: selection});
+      b.nodes.addr.value = 'https://dexscreener.com/' + chain + '/' + pool;
+      b.nodes.addr.fire('input');
+      b.click(false).resolve(missing); await tick();
+      assert.equal(b.text().includes('Check this pool with CoinGecko'), offered, b.text());
+      assert.equal(b.text().includes('rate-limited'), http === 429 && pool === echo, b.text());
+      assert.equal(b.requests.length, 1);
+      assert.equal(b.saved.size, 0);
+    }
+  },
   async 'a verified unpriced link shows the available token trades independently of the USD estimate'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
     const pool = value.best_pair_address, chain = value.best_pair_chain;
