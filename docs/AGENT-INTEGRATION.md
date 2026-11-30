@@ -150,6 +150,14 @@ When `network_selection` is present, it reports the requested scope, observed ma
 and outcome of the extra lookup. A foreign market can still return a rating for its
 own network, named in the recommendation. Assessment selects a primary pool of its own.
 
+To recheck the discovered pool, pass its optional `liquidity_args` unchanged to
+`get_token_liquidity`. It contains the base token `address`, canonical `chain_hint`,
+and a `market_ref` from the provider that listed the pool. With HTTP, use
+`GET /liquidity/{address}` with `chain_hint`, `market_source` and `pool_id`, and set
+`market_dex` when the reference includes `dex`. Check `market_selection` for the
+result of the exact-pool lookup. Rows with incomplete or conflicting pool identity
+may omit `liquidity_args`.
+
 After checking that the discovered row has `assessment_args`, use the existing local
 adapter to enforce the returned-chain check:
 
@@ -411,8 +419,12 @@ parameter with `market_source`, `pool_id` or `market_id`, and `market_dex` as ap
 market, including a confirmed market that now lacks a usable estimate. An
 `unavailable` selection carries a reason and leaves the prior market baseline
 available for a future recheck. The lookup can match eligible markets beyond the
-two displayed alternatives. It uses the existing listings and can return
-`market_not_observed` even when the provider has the pool elsewhere.
+two displayed alternatives. Exact rechecks read the requested provider's existing
+listings. A missing or failed provider yields `source_unavailable`.
+`market_not_observed` means the market did not appear in the usable listing.
+Conflicting or incomplete identity evidence can yield `identity_unconfirmed`.
+An old cached quote can be displayed with its original retrieval time. It does
+not update the comparison baseline.
 
 Set `include_known_address_balances: true` in MCP, or add
 `include_known_address_balances=true` to `GET /liquidity/{address}`.

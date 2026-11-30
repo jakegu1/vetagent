@@ -1937,14 +1937,19 @@ def _gt_base_price(a):
     return derived if derived is not None and derived > 0 else None
 
 
-def _gt_to_pair(p, address, network):
-    a = p.get("attributes") or {}
-    rel = p.get("relationships") or {}
+def _gecko_reported_dex(rel):
     dex = rel.get("dex")
     dex_data = dex.get("data") if isinstance(dex, dict) else None
     reported_dex = dex_data.get("id") if isinstance(dex_data, dict) and dex_data.get("type") == "dex" else None
-    if not isinstance(reported_dex, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", reported_dex):
-        reported_dex = None
+    if isinstance(reported_dex, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", reported_dex):
+        return reported_dex
+    return None
+
+
+def _gt_to_pair(p, address, network):
+    a = p.get("attributes") or {}
+    rel = p.get("relationships") or {}
+    reported_dex = _gecko_reported_dex(rel)
 
     def _rel_id(side):
         return str((((rel.get(side) or {}).get("data")) or {}).get("id") or "")
@@ -4633,13 +4638,19 @@ async def _complete_home_chain(pairs, address, chain_hint, saturated=False):
         if not want:
             return pairs, False, ""
     listed, _ = await _read_dex_chain_pairs(want, address)
+    valid = None
     if isinstance(listed, list):
         valid = [p for p in listed if _dex_market_pair_usable(p, address, want)]
-        if valid or not listed:
-            seen = {(p.get("pairAddress") or "").lower() for p in pairs
-                    if (p.get("chainId") or "").lower() == want}
-            extra = [p for p in valid if (p.get("pairAddress") or "").lower() not in seen]
-            return pairs + extra, False, want
+    if valid is None or len(valid) != len(listed):
+        # An exact hit in the initial listing can still be used. A miss cannot
+        # establish absence when the supplementary evidence was incomplete.
+        if (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+            reads["incomplete_chain_listing"] = True
+    if valid or listed == []:
+        seen = {(p.get("pairAddress") or "").lower() for p in pairs
+                if (p.get("chainId") or "").lower() == want}
+        extra = [p for p in valid if (p.get("pairAddress") or "").lower() not in seen]
+        return pairs + extra, False, want
     on_home = any((p.get("chainId") or "").lower() == want for p in pairs
                   if isinstance(p, dict))
     return pairs, not on_home, want
@@ -4670,13 +4681,25 @@ def _attach_network_selection(payload, selection, scoped_chain):
     payload["network_selection"] = selection
 
 
-async def _load_pairs(address, chain_hint, *, network_selection=None):
+async def _load_pairs(address, chain_hint, *, network_selection=None, only_source=None):
     """Load pairs. Returns (pairs, source).
 
     pairs is None when both sources failed, and also when DexScreener answered empty but
     the fallback could not be asked about a network the token might be on -- then source is
     `_UNCONFIRMED`. `[]` means every source asked answered, and none lists a pair.
     """
+    if only_source in ("coingecko", "geckoterminal"):
+        network = _GT_NETWORK[chain_hint]
+        path = "networks/%s/tokens/%s/pools" % (network, address)
+        for url, headers, source in _onchain_sources(path):
+            if source == only_source:
+                data = await _fetch_json(url, retries=0, headers=headers, mark_missing=True)
+                if data is NO_DATA:
+                    return [], source
+                rows = data.get("data") if isinstance(data, dict) else None
+                return _fallback_market_rows(rows, address, network), source
+        return None, only_source
+
     ds = await _fetch_json("https://api.dexscreener.com/latest/dex/tokens/%s" % address)
     home_unreadable, want = False, ""
     primary = None
@@ -4693,6 +4716,9 @@ async def _load_pairs(address, chain_hint, *, network_selection=None):
         if requested and not any(p["chainId"].lower() == requested for p in primary):
             pairs = await _preferred_network_pairs(primary, address, network_selection)
             if pairs is not None:
+                if only_source and network_selection.get("lookup") == "unconfirmed" and not any(
+                        p["chainId"].lower() == requested for p in pairs):
+                    return None, only_source
                 return pairs, "dexscreener"
             home_unreadable, want = True, requested
         else:
@@ -4701,6 +4727,9 @@ async def _load_pairs(address, chain_hint, *, network_selection=None):
             if not home_unreadable:
                 return pairs, "dexscreener"
         # The preferred chain could not be read. Try its existing market fallback.
+    if only_source == "dexscreener":
+        return (None if home_unreadable else primary), only_source
+
     # Fallback: GeckoTerminal. Network comes from chain_hint; eth is no longer hardcoded.
     networks = []
     if home_unreadable and _GT_NETWORK.get(want):
@@ -5571,7 +5600,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     reads = {"cache_at": {}, "rows": {}}
     tracking = _LIQUIDITY_MARKET_READS.set(reads)
     try:
-        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+        options = {"only_source": market_ref["source"]} if market_ref is not None else {}
+        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
     finally:
         _LIQUIDITY_MARKET_READS.reset(tracking)
 
@@ -5594,6 +5624,8 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
 
     if market_ref is not None:
         best, reason = _requested_market(market_ref, pairs, source, address, reads)
+        if reason == "market_not_observed" and (_stale_hits() or reads.get("incomplete_chain_listing")):
+            reason = "source_unavailable"
         market_selection = {"status": "unavailable" if reason else "matched", "requested": market_ref}
         if reason:
             market_selection["reason"] = reason
@@ -5722,21 +5754,48 @@ def _discovery_pool_id(value, net):
     return _ascii_safe(value, 64)
 
 
+def _discovery_pool_claim(pid, attributes, relationships, net, claims):
+    """Record complete source identities, including duplicates hidden by the listing."""
+    prefix = net + "_"
+    pool = (_validated_chain_pool_id(pid[len(prefix):], net)
+            if isinstance(pid, str) and pid.startswith(prefix) else None)
+    advertised = (_validated_chain_pool_id(attributes.get("address", pool), net)
+                  if isinstance(attributes, dict) else None)
+    pool_key = pool if net == "solana" or pool is None else pool.lower()
+    advertised_key = advertised if net == "solana" or advertised is None else advertised.lower()
+    if not (pool_key or advertised_key):
+        return None
+    tokens = _gecko_relationship_tokens(relationships, net)
+    if (pool_key and pool_key == advertised_key and tokens and tokens[0] != tokens[1]
+            and (net != "solana" or all(_validated_chain_pool_id(token, net) for token in tokens))):
+        dex = _gecko_reported_dex(relationships)
+        claims.setdefault(pool_key, set()).add((tuple(tokens), dex))
+        return pool, tuple(tokens), dex
+    for identity in {pool_key, advertised_key} - {None}:
+        claims.setdefault(identity, set()).add(None)
+    return None
+
+
 def _parse_new_pool_listing(data, net, kind):
     """Parse one complete listing before any of its rows are merged."""
     if (not isinstance(data, dict) or _is_error_body(data)
             or not isinstance(data.get("data"), list)):
         raise ValueError("Unusable pool listing")
-    parsed = {}
+    parsed, refs, claims = {}, {}, {}
     for p in data["data"]:
         pid = p.get("id")
-        if not pid or pid in parsed:
+        if not pid:
             continue
         a = p.get("attributes") or {}
         # Discovery must return the base token that assess_token_risk accepts, not
         # just a pool identifier. Strip only this network's prefix and escape the
         # upstream-controlled text, as for every other field reaching the caller.
         rel = p.get("relationships") or {}
+        claim = _discovery_pool_claim(pid, a, rel, net, claims)
+        if pid in parsed:
+            continue
+        if claim:
+            refs[pid] = claim
         base_id = str(((rel.get("base_token") or {}).get("data") or {}).get("id") or "")
         if base_id.startswith(net + "_"):
             base_id = base_id[len(net) + 1:]
@@ -5752,7 +5811,7 @@ def _parse_new_pool_listing(data, net, kind):
         activity = _pool_trade_activity(a.get("transactions"))
         if activity is not None:
             parsed[pid]["trade_activity"] = activity
-    return parsed
+    return parsed, refs, claims
 
 
 async def new_pools(chain="solana", limit=10, listing="mixed"):
@@ -5770,7 +5829,7 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
         raise ValueError("Invalid limit: %r" % limit)
     limit = max(1, min(50, limit))
 
-    merged = {}
+    merged, references, provider_claims = {}, {}, {}
     reachable = False
     # Which of the two sources actually answered. `reachable` goes true if EITHER does,
     # so a run with trending down returned a smaller `scanned`, no error, and nothing to
@@ -5781,13 +5840,13 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     sources = (("trending", "trending_pools"),) if listing == "trending" else (
         ("new", "new_pools"), ("trending", "trending_pools"))
     for kind, path in sources:
-        for url, headers, _name in _onchain_sources("networks/%s/%s" % (net, path)):
+        for url, headers, provider in _onchain_sources("networks/%s/%s" % (net, path)):
             data = await _fetch_json(url, headers=headers)
             # Validate the whole response before accepting this provider. A malformed
             # later row must not leak into its fallback, and a valid empty list is
             # already an observation: provider redundancy adds no market coverage.
             try:
-                parsed = _parse_new_pool_listing(data, net, kind)
+                parsed, refs, claims = _parse_new_pool_listing(data, net, kind)
             except (AttributeError, TypeError, ValueError, OverflowError):
                 continue
             break
@@ -5796,9 +5855,14 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
             continue  # neither provider supplied a usable listing
         sources_ok.append(kind)
         reachable = True
+        accepted = provider_claims.setdefault(provider, {})
+        for identity, values in claims.items():
+            accepted.setdefault(identity, set()).update(values)
         for pid, row in parsed.items():
             if pid not in merged:
                 merged[pid] = row
+                if pid in refs:
+                    references[pid] = provider, refs[pid]
     if not reachable:
         # Fail closed: a failed fetch is not the same as no new pools. Returning an
         # empty array would tell the caller "we scanned, there was nothing there".
@@ -5819,10 +5883,10 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     # handed believed it had seen twenty pools. A silent cap reads as full coverage.
     # count now describes the array beside it, and scanned says what there was before
     # the cap, so neither number can stand in for the other.
-    shown = list(merged.values())[:limit]
+    shown = list(merged.items())[:limit]
     assessment_chain = _GT_TO_CHAIN.get(net, net)
     if assessment_chain in _KNOWN_CHAINS:
-        for row in shown:
+        for pid, row in shown:
             try:
                 address = validate_address(row["token_address"])
             except ValueError:
@@ -5831,10 +5895,22 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
             if not compatible:
                 continue
             row["assessment_args"] = {"address": address, "chain_hint": assessment_chain}
+            if pid not in references:
+                continue
+            provider, (pool, tokens, dex) = references[pid]
+            claims = provider_claims[provider][pool if net == "solana" else pool.lower()]
+            if None in claims or any(sides != tokens for sides, _ in claims):
+                continue
+            if len({venue for _, venue in claims if venue is not None}) > 1:
+                continue
+            market_ref = {"chain": assessment_chain, "source": provider, "pool_id": pool}
+            if dex is not None:
+                market_ref["dex"] = dex
+            row["liquidity_args"] = {**row["assessment_args"], "market_ref": market_ref}
     result = {"status": "partial" if sources_failed else "ok",
                        "chain": chain, "network": net, "count": len(shown),
                        "scanned": len(merged), "sources_ok": sources_ok,
-                       "sources_failed": sources_failed, "pools": shown}
+                       "sources_failed": sources_failed, "pools": [row for _, row in shown]}
     if listing == "trending":
         result["listing"] = "trending"
     return _disclosed(result)

@@ -154,7 +154,9 @@ and provider. The estimates describe individual markets.</p>
 <code>market_id</code>. Include the reported <code>dex</code> for a venue check, and
 always for a composite market ID. For REST, use the network parameter with
 <code>market_source</code>, <code>pool_id</code> or <code>market_id</code>, and
-<code>market_dex</code> as applicable. Check <code>market_selection</code> for the outcome.</p>
+<code>market_dex</code> as applicable. An exact recheck uses the named provider's
+existing listings. Check <code>market_selection</code> for a match, an unavailable
+provider, or a market that could not be verified in the listing.</p>
 <p>To include balances at known addresses, set <code>include_known_address_balances</code>
 to <code>true</code> in <code>get_token_liquidity</code>, or add
 <code>include_known_address_balances=true</code> to <code>GET /liquidity/{address}</code>.
@@ -648,6 +650,11 @@ requested network. Even when the network matches, the verdict alone cannot estab
 whether the discovered pool was tested. No sell test
 runs on Solana. If the verdict is <a href="/unknown">unknown</a>, keep
 automated action paused.</p>
+<h2>Recheck the pool shown in a discovery row</h2>
+<p>When the row includes <code>liquidity_args</code>, pass it unchanged to
+<code>get_token_liquidity</code>. This requests the discovered pool from the provider
+that listed it. Check <code>market_selection</code> to see whether the provider could
+confirm the same pool on the recheck.</p>
 <h2>Discovery fields</h2>
 <p>These tables use the same schema as the MCP server's <code>tools/list</code>.</p>
 <details><summary>Request fields</summary>%s</details>

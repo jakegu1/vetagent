@@ -493,7 +493,7 @@ TOOLS = [
             "qualified markets from the same provider and returned network, with no additional upstream request. "
             "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
             "To recheck a particular market, pass market_ref with its chain, source and complete ID. "
-            "The existing listing must confirm the requested market. An unavailable selection never returns a substitute.\n"
+            "Only the requested provider's listing can confirm it. An unavailable selection carries a reason.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -627,7 +627,8 @@ TOOLS = [
             "the exact discovered pool or authorize a trade. evidence.pool_link compares the final "
             "displayed market with the source-reported pool of the adopted simulator response, "
             "not the discovered or alerted pool. same does not prove that the discovered pool "
-            "was simulated or that any simulation succeeded."
+            "was simulated or that any simulation succeeded. For a liquidity observation of the exact "
+            "discovered pool, pass liquidity_args unchanged to get_token_liquidity when present."
         ),
         "inputSchema": {
             "type": "object",
@@ -729,6 +730,17 @@ TOOLS = [
                                                "Check returned evidence.chain_searched against chain_hint before use.",
                                 "properties": {"address": {"type": "string"}, "chain_hint": {"type": "string"}},
                                 "required": ["address", "chain_hint"],
+                                "additionalProperties": False,
+                            },
+                            "liquidity_args": {
+                                "type": "object",
+                                "description": "Pass unchanged to get_token_liquidity to recheck the discovered pool "
+                                               "with the same provider. Omitted without a consistent pool and token identity.",
+                                "properties": {
+                                    "address": {"type": "string"}, "chain_hint": {"type": "string"},
+                                    "market_ref": _MARKET_REF_SCHEMA,
+                                },
+                                "required": ["address", "chain_hint", "market_ref"],
                                 "additionalProperties": False,
                             },
                             "kind": {"type": "string", "enum": ["new", "trending"]},
