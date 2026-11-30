@@ -719,7 +719,7 @@
 
   function liquidityEstimateDetails(value, sides) {
     var unavailable = sides ? '<div>Buy/sell counts for the base token are unavailable.</div>' : '';
-    if (value.status !== 'ok') { return unavailable; }
+    if (value.status !== 'ok' && !(sides && value.status === 'unpriced')) { return unavailable; }
     var details = '';
     if (value.liquidity_reserve_check === 'not_checkable' &&
         Number.isFinite(value.liquidity_usd) && value.liquidity_usd > 0) {

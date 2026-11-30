@@ -120,6 +120,31 @@ const cases = {
     assert.equal(b.requests.length, 2);
     assert.match(b.text(), /DEX Screener pool link/i);
   },
+  async 'a verified unpriced link shows the available token trades independently of the USD estimate'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    const pool = value.best_pair_address, chain = value.best_pair_chain;
+    Object.assign(value, {status: 'unpriced', liquidity_usd: null, comparison_context: [],
+      comparison: {reason: 'unusable_response'}, market_selection: {status: 'matched',
+        requested: {chain, source: value.source, pool_id: pool}},
+      pool_link_context: {base_address: value.address, base_symbol: 'WETH', quote_symbol: 'USD',
+        quote_address: '0x' + 'ab'.repeat(20), target_side: 'base'},
+      trade_activity: {trades_last_1h: 4, trades_prior_5h: 17},
+      target_token_trades: {buys_last_1h: 1, sells_last_1h: 3, buys_prior_5h: 0, sells_prior_5h: 17}});
+    b.nodes.addr.value = 'https://dexscreener.com/' + chain + '/' + pool; b.nodes.addr.fire('input');
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /No USD liquidity estimate/);
+    assert.match(b.text(), /trades of the base token \(WETH\)[\s\S]*1 buy · 3 sells[\s\S]*0 buys · 17 sells/);
+    assert.doesNotMatch(b.text(), /counts for the base token are unavailable|Baseline saved|Current estimate: \$0/);
+    assert.deepEqual(JSON.parse(b.saved.get(key)), []);
+    delete value.target_token_trades;
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /Last 1 hour: 4 · Prior 5 hours: 17/);
+    assert.match(b.text(), /counts for the base token are unavailable/);
+    delete value.trade_activity;
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /counts for the base token are unavailable/);
+    assert.doesNotMatch(b.text(), /Last 1 hour:|[0-9] sells/);
+  },
   async 'the verified Solana web slug and canonical pool share only the base-side observation'() {
     const reply = plain(replies[0]), value = reply.result.structuredContent;
     const base = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
