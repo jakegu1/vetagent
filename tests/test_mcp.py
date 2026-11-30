@@ -5631,6 +5631,74 @@ def test_target_token_trade_windows_gecko_quote_and_schema():
           and schema == compared.get("target_token_trades") and "target_token_trades" not in discovery)
 
 
+def test_dex_pool_links_resolve_the_exact_market_and_recheck_the_same_observation():
+    token, row = _t124_rows()
+    market = row("ab", 25_000, txns={"h1": {"buys": 2, "sells": 1}, "h6": {"buys": 4, "sells": 1}})
+    pool = market["pairAddress"]
+    link = "https://www.dexscreener.com/base/" + pool + "/?ref=example#chart"
+    endpoint = "https://api.dexscreener.com/latest/dex/pairs/base/" + pool
+    args = {"address": link, "comparison_context": []}
+    at = [1796000000]
+    with _t118_market_cache(at, {}, {endpoint: (200, {"pairs": [market], "pair": market})}) as (calls, _):
+        def reading():
+            response = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "get_token_liquidity", "arguments": args}})
+            return response["result"].get("structuredContent", {})
+        first = reading()
+        context = first.get("pool_link_context", {})
+        check("a pasted DEX link resolves its base and quote through the existing MCP tool",
+              first.get("address") == token and first.get("best_pair_address") == pool
+              and first.get("liquidity_usd") == 25_000 and context.get("base_address") == token
+              and context.get("quote_address") == market["quoteToken"]["address"]
+              and context.get("target_side") == "base" and context.get("base_symbol") == "TARGET"
+              and first.get("target_token_trades", {}).get("buys_last_1h") == 2, str(first))
+        args.update(comparison_context=first.get("comparison_context", []),
+                    market_ref={"chain": "base", "source": "dexscreener", "pool_id": pool})
+        at[0] += 10
+        again = reading()
+        check("a same-pool link recheck reuses the exact provider timestamp and cache entry",
+              bool(first.get("market_retrieved_at"))
+              and again.get("market_retrieved_at") == first.get("market_retrieved_at")
+              and again.get("comparison", {}).get("reason") == "no_new_market_data" and calls == [endpoint],
+              str(again))
+
+
+def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
+    token = "8J69rbLTzWWgUJziFY8jeu5tDwEPBwUz4pKBMr5rpump"
+    pool = "FDrY5i5kuadZ1ik8gPS26qjj9Rw9mpufXMegGC2HNSP7"
+    quote = "So11111111111111111111111111111111111111112"
+    slug = "https://dexscreener.com/solana/" + pool.lower()
+    market = {"chainId": "solana", "pairAddress": pool, "dexId": "pumpswap", "url": slug,
+              "baseToken": {"address": token, "symbol": "WOJAK"}, "quoteToken": {"address": quote},
+              "priceUsd": "1", "liquidity": {"usd": 10_000}}
+    for label, link, body, status, reason in (
+        ("official lowercase slug", slug, {"pairs": [market]}, "ok", None),
+        ("unpublished case variant", slug[:-3]+"sP7", {"pairs": [market]}, "unavailable", "identity_unconfirmed"),
+        ("unconfirmed lowercase slug", slug, {"pairs": [dict(market, url="")]}, "unavailable", "identity_unconfirmed"),
+        ("wrong chain", slug, {"pairs": [dict(market, chainId="base")]}, "unavailable", "identity_unconfirmed"),
+        ("unverified token", slug, {"pairs": [dict(market, quoteToken={"address": "bad"})]}, "unavailable", "identity_unconfirmed"),
+        ("conflicting rows", slug, {"pairs": [market, dict(market, baseToken={"address": quote})]}, "unavailable", "identity_unconfirmed"),
+        ("transport failed", slug, None, "unavailable", "source_unavailable"),
+        ("missing response field", slug, {}, "unavailable", "source_unavailable"),
+        ("confirmed empty", slug, {"pairs": None}, "unavailable", "market_not_observed"),
+        ("missing estimate", slug, {"pairs": [dict(market, liquidity={})]}, "unpriced", None),
+        ("observed zero", slug, {"pairs": [dict(market, liquidity={"usd": 0})]}, "drained", None),
+    ):
+        calls = []
+        async def fake(url, **kw):
+            calls.append(url)
+            return body
+        with patch.object(risk, "_fetch_json", fake):
+            try:
+                actual = asyncio.run(risk.liquidity(link))
+            except ValueError as exc:
+                actual = {"unexpected_error": str(exc)}
+        selection = actual.get("market_selection", {})
+        check("DEX link " + label, actual.get("status") == status and selection.get("reason") == reason
+              and (actual.get("best_pair_address") == pool if reason is None else "liquidity_usd" not in actual)
+              and calls == ["https://api.dexscreener.com/latest/dex/pairs/solana/" + link.rsplit("/",1)[1]], str(actual))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
