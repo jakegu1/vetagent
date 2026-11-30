@@ -5340,7 +5340,7 @@ def _matched_unpriced_detail(pair):
     if (stated is not None and stated >= _MIN_CREDIBLE_DEPTH_USD
             and _independent_depth_cap(pair) is None):
         chain = pair["chainId"]
-        if all(_validated_chain_pool_id(side, chain) if chain == "solana" else _looks_evm(side)
+        if all(_validated_chain_pool_id(side, chain) if chain == "solana" else _EVM_RE.fullmatch(side)
                for side in _market_token_sides(pair)):
             return {"unpriced_reason": "no_independently_priced_reserve",
                     "note": "The provider reported a USD estimate, but VetAgent cannot price "
