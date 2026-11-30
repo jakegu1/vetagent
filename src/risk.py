@@ -5701,7 +5701,7 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
                     "quote_symbol": _ascii_safe(market["quoteToken"].get("symbol")), "target_side": "base",
                 }
         conflicts = set()
-        if result["status"] == "ok" and market is not None:
+        if market is not None and (result["status"] == "ok" or link and result["status"] == "unpriced"):
             if source == "dexscreener":
                 conflicts = _dex_identity_conflicts(
                     [*pairs, *(row for row, _, _ in reads["rows"].values())], _canonical_chain(scoped_chain))
