@@ -5548,7 +5548,8 @@ def test_t128_public_schema_explains_the_origin_of_discovery_liquidity():
 def test_t128_unknown_reserve_identity_cannot_explain_an_unpriced_dexscreener_row():
     token, make_row = _t124_rows()
     nonanchor = "0x" + "fd" * 20
-    for quote, reason in ((nonanchor, "no_independently_priced_reserve"), ("", None), ("invalid", None)):
+    for quote, reason in ((nonanchor, "no_independently_priced_reserve"), ("", None), ("invalid", None),
+                          ("0x4200000000000000000000000000000000000006\n", None)):
         row = make_row("94", 400, quoteToken={"address": quote}, liquidity={"usd": 400, "base": 50, "quote": 50})
         url = "https://api.dexscreener.com/latest/dex/tokens/" + token
         ref = {"source": "dexscreener", "chain": "base", "pool_id": row["pairAddress"]}
