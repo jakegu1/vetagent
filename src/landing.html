@@ -497,7 +497,7 @@
   var liquidityRequest = 0;
   var viewingPoolLink = false;
   var knownAddressActive = false;
-  var activeMarket = null, marketChoices = [];
+  var activeMarket = null, marketChoices = [], coinGeckoRetry = null;
   var historyKey = 'vetagent.liquidity.v1';
   var firstAddress = input.value, firstNetwork = network.value;
   var observations = [], historyLoaded = false, storageNotice = '';
@@ -630,9 +630,10 @@
   }
 
   function clearMarketSelection() {
-    if (!activeMarket && !marketChoices.length) { return; }
+    if (!activeMarket && !marketChoices.length && !coinGeckoRetry) { return; }
     activeMarket = null;
     marketChoices = [];
+    coinGeckoRetry = null;
     ++liquidityRequest;
     liquidityButton.disabled = false;
     liquidityOutput.innerHTML = '';
@@ -801,6 +802,7 @@
 
   document.getElementById('liquidity-clear').addEventListener('click', function () {
     ++liquidityRequest;
+    coinGeckoRetry = null;
     observations = []; historyLoaded = true; storageNotice = '';
     setPreset(firstAddress, firstNetwork);
     liquidityButton.disabled = false;
@@ -810,6 +812,12 @@
   });
 
   liquidityOutput.addEventListener('click', function (event) {
+    if (event.target.closest('button[data-coingecko-retry]')) {
+      var retry = coinGeckoRetry, link = parsePoolLink(input.value.trim());
+      if (retry && !retry.started && link && link.url === retry.link.url &&
+          selectedNetwork() === retry.formChain) { checkWithCoinGecko(retry); }
+      return;
+    }
     var button = event.target.closest('button[data-market-index]');
     if (button) {
       var choice = marketChoices[Number(button.dataset.marketIndex)];
@@ -825,6 +833,70 @@
     }
   });
 
+  function fetchLiquidity(args) {
+    return fetch('https://vetagent.dev/mcp', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-MCP-Client': 'vetagent-landing-demo'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: {name: 'get_token_liquidity', arguments: args}})
+    }).then(function (r) { return r.json(); }).then(function (reply) {
+      if (reply.error) { throw Error(reply.error.message); }
+      var result = reply.result || {};
+      if (result.isError) { throw Error((result.content || [{}])[0].text || 'Liquidity request failed'); }
+      return result.structuredContent || JSON.parse(result.content[0].text);
+    });
+  }
+
+  function checkWithCoinGecko(retry) {
+    retry.started = true;
+    var request = ++liquidityRequest, bound = retry.bound, chain = retry.link.chain;
+    var ref = {chain: chain, source: 'coingecko', pool_id: bound.best_pair_address};
+    var scope = retry.submitted + '<div class="request-scope">Provider: CoinGecko' +
+      '<br>Pool: <code>' + esc(ref.pool_id) + '</code>' +
+      '<br>Saved base token: <code>' + esc(bound.address) + '</code></div>';
+    var isolated = '<div class="rec">No cross-provider change calculated. The DEX Screener baseline was kept.</div>';
+    var unconfirmed = 'CoinGecko could not confirm this pool for the saved base token.';
+    liquidityButton.disabled = true;
+    showLiquidity(scope + 'Checking CoinGecko\u2026');
+    fetchLiquidity({address: bound.address, chain_hint: chain, market_ref: ref}).then(function (value) {
+      if (request !== liquidityRequest) { return; }
+      liquidityButton.disabled = false;
+      var selection = value.market_selection || {}, requested = selection.requested || {};
+      var amount = value.liquidity_usd;
+      var matched = selection.status === 'matched' && value.source === ref.source &&
+        requested.source === ref.source && requested.chain === chain && value.best_pair_chain === chain &&
+        samePoolID(chain, requested.pool_id, ref.pool_id) && samePoolID(chain, value.best_pair_address, ref.pool_id) &&
+        ((value.network_selection || {}).returned_chain || chain) === chain &&
+        typeof value.address === 'string' && sameAddress(value, bound.address);
+      var estimate;
+      if (matched && value.status === 'ok' && Number.isFinite(amount) && amount > 0) {
+        estimate = '<div>Liquidity estimate: ' + esc(usd(amount)) + '</div>';
+        if (value.liquidity_reserve_check === 'not_checkable') {
+          estimate += '<div>Provider estimate. Pool reserve amounts were not checked.</div>';
+        }
+      } else if (matched && value.status === 'drained' && amount === 0) {
+        estimate = '<div>CoinGecko reported zero USD liquidity for this pool.</div>';
+      } else if (matched && value.status === 'unpriced' && amount === null) {
+        estimate = '<div>' + esc(value.note || 'No usable USD liquidity estimate for this pool.') + '</div>';
+      } else {
+        var reasons = {
+          source_unavailable: 'CoinGecko data was unavailable for this lookup.',
+          market_not_observed: 'CoinGecko did not list the requested pool for this token.',
+          identity_unconfirmed: 'The listing did not verify the requested pool identity.',
+          source_changed: 'The reply came from a different provider.'
+        };
+        estimate = '<div>' + unconfirmed + ' ' + esc(reasons[selection.reason] || '') + '</div>';
+      }
+      var observed = matched && value.market_retrieved_at ?
+        '<div>Market retrieved by VetAgent: ' + esc(value.market_retrieved_at) + '</div>' : '';
+      var stale = matched && value.served_stale ? '<div>This reply includes stale cached data.</div>' : '';
+      showLiquidity(scope + estimate + observed + stale + isolated);
+    }).catch(function () {
+      if (request !== liquidityRequest) { return; }
+      liquidityButton.disabled = false;
+      showLiquidity(scope + unconfirmed + isolated);
+    });
+  }
+
   function recheckLiquidity() {
     var address = input.value.trim();
     if (!address) { return; }
@@ -832,6 +904,7 @@
     var link = parsePoolLink(address);
     var ref = activeMarket;
     marketChoices = [];
+    coinGeckoRetry = null;
     var request = ++liquidityRequest;
     if (looksLikeLink(address) && !link) {
       liquidityButton.disabled = false;
@@ -874,17 +947,9 @@
     if (includeBalances) { args.include_known_address_balances = true; }
     liquidityButton.disabled = true;
     showLiquidity(submitted + 'Checking liquidity\u2026');
-    fetch('https://vetagent.dev/mcp', {
-      method: 'POST', headers: {'Content-Type': 'application/json', 'X-MCP-Client': 'vetagent-landing-demo'},
-      body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call',
-        params: {name: 'get_token_liquidity', arguments: args}})
-    }).then(function (r) { return r.json(); }).then(function (reply) {
+    fetchLiquidity(args).then(function (value) {
       if (request !== liquidityRequest) { return; }
       liquidityButton.disabled = false;
-      if (reply.error) { throw Error(reply.error.message); }
-      var result = reply.result || {};
-      if (result.isError) { throw Error((result.content || [{}])[0].text || 'Liquidity request failed'); }
-      var value = result.structuredContent || JSON.parse(result.content[0].text);
       if (!validContext(value.comparison_context)) { throw Error('Invalid liquidity observation context'); }
       if (link && !verifiedLink(value, link)) {
         var linkReasons = {
@@ -892,8 +957,17 @@
           market_not_observed: 'DEX Screener returned no matching pool for this link.',
           identity_unconfirmed: 'DEX Screener could not confirm the pool and its tokens.'
         };
-        showLiquidity(submitted + (linkReasons[(value.market_selection || {}).reason] ||
-          'The response could not confirm the linked pool and its tokens.') + ' No new observation saved.');
+        var failure = value.market_selection || {}, requested = failure.requested || {};
+        var limited = value.status === 'unavailable' && failure.status === 'unavailable' &&
+          failure.reason === 'source_unavailable' && failure.upstream_http_status === 429 &&
+          requested.source === 'dexscreener' && requested.chain === link.chain;
+        var message = limited ? 'DEX Screener rate-limited this pool lookup.' :
+          (linkReasons[failure.reason] || 'The response could not confirm the linked pool and its tokens.');
+        if (limited && bound && samePoolID(link.chain, requested.pool_id, bound.best_pair_address)) {
+          coinGeckoRetry = {link: link, formChain: chain, bound: bound, submitted: submitted};
+          message += '<div><button type="button" data-coingecko-retry>Check this pool with CoinGecko</button></div>';
+        }
+        showLiquidity(submitted + message + ' No new observation saved.');
         return;
       }
       if (bound && !sameLinkedTarget(bound, value)) {

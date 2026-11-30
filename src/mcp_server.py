@@ -603,6 +603,8 @@ TOOLS = [
                         "requested": _MARKET_REF_SCHEMA,
                         "reason": {"enum": ["market_not_observed", "source_unavailable",
                                             "source_changed", "identity_unconfirmed"]},
+                        "upstream_http_status": {"const": 429,
+                            "description": "The DEX Screener pool-link request received HTTP 429."},
                     },
                 },
                 "known_address_balances": _KNOWN_ADDRESS_BALANCES,

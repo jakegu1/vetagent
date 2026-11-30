@@ -5664,9 +5664,12 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
             source = "dexscreener"
             row, reason = await _read_dex_pool_link(chain_hint, slug)
             if reason:
-                return _disclosed({"address": "", "status": "unavailable",
-                                   "market_selection": {"status": "unavailable", "reason": reason,
-                                       "requested": market_ref or {"source": source, "chain": chain_hint, "pool_id": slug}},
+                failed_lookup = {"status": "unavailable", "reason": reason,
+                                 "requested": market_ref or {"source": source, "chain": chain_hint, "pool_id": slug}}
+                if (reason == "source_unavailable"
+                        and _failure_detail(source).split()[:2] == [source, "429"]):
+                    failed_lookup["upstream_http_status"] = 429
+                return _disclosed({"address": "", "status": "unavailable", "market_selection": failed_lookup,
                                    "note": "Could not confirm the pool in the supplied DEX Screener link."})
             address, _ = _market_token_sides(row)
             pairs = [row]
