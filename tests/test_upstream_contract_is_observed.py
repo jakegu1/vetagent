@@ -540,7 +540,8 @@ def test_default_generated_monitor_retains_collapse_names_and_status():
     check("status retains failures and observation counts",
           status["failures"] == [] and status["unobserved_sources"] == []
           and status["unobserved_probes"] == 0)
-    check("the default monitor still discovers its other tests", len(receipt["other_tests"]) == 12)
+    check("the default monitor still discovers its other tests, including both direct-pool checks",
+          len(receipt["other_tests"]) == 14 and receipt["other_tests"].count("test_dexscreener_pool_link") == 2)
     check("monitor is offline and leaves committed data intact",
           not receipt["network"] and receipt["protected"])
 
@@ -628,6 +629,12 @@ def _refusal_diagnostic_scenario():
                     for mint, rows in scripts.items()
                     if url == "https://api.rugcheck.xyz/v1/tokens/%s/report" % mint),
                    (200, healthy, 0))
+        if url == module.DEXSCREENER_POOL_ENDPOINT % ("ethereum", module.DEXSCREENER_POOL):
+            pair = {"chainId": "ethereum", "pairAddress": module.DEXSCREENER_POOL,
+                    "url": "https://dexscreener.com/ethereum/" + module.DEXSCREENER_POOL,
+                    "baseToken": {"address": module.WETH},
+                    "quoteToken": {"address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC"}}
+            row = (200, {"pairs": [pair], "pair": pair}, 0)
         if any("chainID=%d" % cid in url for cid in (42161, 137, 10, 43114)):
             row = (400, {"code": 400, "error": "Invalid chain"}, 0)
         code, body, native_exit = row
@@ -769,10 +776,10 @@ def test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handof
                 for source, count in (("rugcheck", 16), ("honeypot.is", 8),
                                       ("dexscreener", 8), ("geckoterminal", 8))
                 for index in range(count)}
-    expected |= {("honeypot.is", "facts"), ("rugcheck", "extensions")}
+    expected |= {("honeypot.is", "facts"), ("rugcheck", "extensions"), ("dexscreener", "pool-link")}
     expected |= {("honeypot.is", "chains-%02d" % index) for index in range(1, 8)}
     check("every fixed probe has a distinct safe position or purpose", set(by_probe) == expected
-          and len(probes) == 49, repr(sorted(by_probe)))
+          and len(probes) == 50, repr(sorted(by_probe)))
     check("diagnostics use an explicit version", diagnostic.get("version") == 1)
     reason_cases = {1: ["token_not_found"] * 3, 2: ["vendor_rejected"] * 3,
                     3: ["rate_limited", "ok"], 4: ["malformed_body"] * 3,
@@ -813,7 +820,7 @@ def test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handof
           diagnostic.get("source_counts") == {
               "rugcheck": {"probes": 17, "usable": 11, "blind": 6, "blindness_excluded": 0},
               "honeypot.is": {"probes": 16, "usable": 12, "blind": 0, "blindness_excluded": 7},
-              "dexscreener": {"probes": 8, "usable": 8, "blind": 0, "blindness_excluded": 0},
+              "dexscreener": {"probes": 9, "usable": 9, "blind": 0, "blindness_excluded": 0},
               "geckoterminal": {"probes": 8, "usable": 8, "blind": 0, "blindness_excluded": 0}})
     public = json.dumps(diagnostic) + receipt["stdout"]
     forbidden = [receipt["private"], "https://", "synthetic authority", "request-input", "secret"]
@@ -831,11 +838,11 @@ def test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handof
           and "cannot reconstruct" in receipt["stdout"].lower()
           and "probe_diagnostics" not in receipt["legacy"])
     check("bounded probes, attempts and serialized diagnostics fail visibly on overflow",
-          receipt["bounded"] and len(probes) == 49
+          receipt["bounded"] and len(probes) == 50
           and all(1 <= len(row["attempts"]) <= 3 for row in probes)
           and len((json.dumps(diagnostic, indent=1, sort_keys=True) + "\n").encode()) <= 65536)
-    check("unchanged fixed request set, retry limit and pacing",
-          len(receipt["requests"]) == 70
+    check("fixed request set including one direct pool read, with bounded retries and pacing",
+          len(receipt["requests"]) == 71
           and receipt["sleeps"].count(20.0) == 1 and receipt["sleeps"].count(3.0) == 20
           and receipt["sleeps"].count(5.0) == 8 and receipt["sleeps"].count(1.5) == 32
           and receipt["sleeps"].count(2.0) == 7
@@ -1166,7 +1173,7 @@ def _chain_observation_scenario(case):
     check("T076 %s diagnostics stay bounded and contain no request/body/error text" % name,
           not any(value in public for value in (private, "CHAIN_PRIVATE_ERROR", "request-input", "secret", "https://"))
           and not any(address in public for _chain, _cid, address in _CHAIN_OBSERVATION_ORDER)
-          and getattr(module, "_MAX_DIAGNOSTIC_PROBES", None) == 49
+          and getattr(module, "_MAX_DIAGNOSTIC_PROBES", None) == 50
           and getattr(module, "_MAX_DIAGNOSTIC_BYTES", None) == 65536
           and bool(rows) and all(1 <= len(row.get("attempts", ())) <= 3 for row in rows)
           and len((json.dumps(diagnostic, indent=1, sort_keys=True) + "\n").encode()) <= 65536)

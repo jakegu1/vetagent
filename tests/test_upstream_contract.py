@@ -134,6 +134,8 @@ DEXSCREENER_TOKENS = [
     "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",          # WBNB
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",        # USDC on Solana
 ]
+DEXSCREENER_POOL = "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"
+DEXSCREENER_POOL_ENDPOINT = "https://api.dexscreener.com/latest/dex/pairs/%s/%s"
 GECKO_PATHS = [
     "networks/eth/tokens/%s/pools" % WETH,
     "networks/solana/tokens/%s/pools" % BONK,
@@ -156,7 +158,7 @@ GECKO_PATHS = [
 PROBED_TEMPLATES = {
     "rugcheck": {"https://api.rugcheck.xyz/v1/tokens/%s/report"},
     "honeypot.is": {"https://api.honeypot.is/v2/IsHoneypot?address=%s"},
-    "dexscreener": {"https://api.dexscreener.com/latest/dex/tokens/%s"},
+    "dexscreener": {"https://api.dexscreener.com/latest/dex/tokens/%s", DEXSCREENER_POOL_ENDPOINT},
     "geckoterminal": {"https://api.geckoterminal.com/api/v2/%s"},
 }
 # Endpoints the engine uses that this file deliberately does not probe, each with why.
@@ -233,9 +235,10 @@ _PROBE_REFERENCES = {
                           ("geckoterminal", len(GECKO_PATHS)))
 }
 _PROBE_REFERENCES["rugcheck"] += ("extensions",)
+_PROBE_REFERENCES["dexscreener"] += ("pool-link",)
 _PROBE_REFERENCES["honeypot.is"] += ("facts",) + tuple(
     "chains-%02d" % i for i in range(1, 8))
-_MAX_DIAGNOSTIC_PROBES = 49
+_MAX_DIAGNOSTIC_PROBES = 50
 _MAX_DIAGNOSTIC_BYTES = 65536
 _PROBE_DIAGNOSTICS = []
 
@@ -677,6 +680,23 @@ def test_every_upstream_endpoint_is_probed():
 
 
 # ---------------------------------------------------------------- not derivable by shape
+
+def test_dexscreener_pool_link():
+    """Observe the direct pool endpoint separately from the eight historical token listings."""
+    data = fetch("dexscreener", DEXSCREENER_POOL_ENDPOINT % ("ethereum", DEXSCREENER_POOL), probe="pool-link")
+    if data is None:
+        return  # fetch records the unsuccessful observation and its reason.
+    rows = data.get("pairs") if isinstance(data, dict) else None
+    row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else {}
+    base, quote = row.get("baseToken"), row.get("quoteToken")
+    check("dexscreener pool link identifies its requested Ethereum WETH/USDC pool",
+          row.get("chainId") == "ethereum" and str(row.get("pairAddress")).lower() == DEXSCREENER_POOL
+          and row.get("url") == "https://dexscreener.com/ethereum/" + DEXSCREENER_POOL
+          and isinstance(base, dict) and str(base.get("address")).lower() == WETH.lower()
+          and isinstance(quote, dict) and str(quote.get("address")).lower() == "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+          and isinstance(quote.get("symbol"), str)
+          and (data.get("pair") is None or data["pair"] == row))
+
 
 _OWNER_RPC_SOURCE = "ethereum-rpc"
 # Existing public benchmark providers; this measures test coverage, not Worker uptime.
