@@ -5670,7 +5670,8 @@ def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
     slug = "https://dexscreener.com/solana/" + pool.lower()
     market = {"chainId": "solana", "pairAddress": pool, "dexId": "pumpswap", "url": slug,
               "baseToken": {"address": token, "symbol": "WOJAK"}, "quoteToken": {"address": quote},
-              "priceUsd": "1", "liquidity": {"usd": 10_000}}
+              "priceUsd": "1", "liquidity": {"usd": 10_000},
+              "txns": {"h1": {"buys": 2, "sells": 1}, "h6": {"buys": 5, "sells": 4}}}
     for label, link, body, status, reason in (
         ("official lowercase slug", slug, {"pairs": [market]}, "ok", None),
         ("unpublished case variant", "https://dexscreener.com/solana/"+pool[:-2]+"p7", {"pairs": [market]}, "unavailable", "identity_unconfirmed"),
@@ -5697,6 +5698,14 @@ def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
         check("DEX link " + label, actual.get("status") == status and selection.get("reason") == reason
               and (actual.get("best_pair_address") == pool if reason is None else "liquidity_usd" not in actual)
               and calls == ["https://api.dexscreener.com/latest/dex/pairs/solana/" + link.rsplit("/",1)[1]], str(actual))
+        if status == "unpriced":
+            compared = mcp_server.liquidity_comparison.with_context(actual, [], requested=True)
+            check("an identified unpriced linked pool still reports its observed trades without a USD baseline",
+                  actual.get("liquidity_usd") is None
+                  and actual.get("trade_activity") == {"trades_last_1h": 3, "trades_prior_5h": 6}
+                  and actual.get("target_token_trades") == {"buys_last_1h": 2, "sells_last_1h": 1,
+                                                            "buys_prior_5h": 3, "sells_prior_5h": 3}
+                  and not compared.get("comparison_context") and "delta_usd" not in compared["comparison"], str(compared))
 
 
 def test_bad_dex_pool_links_never_query_an_upstream():
