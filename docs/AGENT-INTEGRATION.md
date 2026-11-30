@@ -394,6 +394,14 @@ call a simulator or return a simulation correspondence. Its selection can differ
 assessment's conservative market when sell evidence is missing; compare the disclosed
 context without treating a liquidity snapshot as simulated exit depth.
 
+On a priced liquidity result, `target_token_trades` gives the provider-reported trades
+of the requested token when the market identity, both token addresses and counts are confirmed.
+The fields are `buys_last_1h`, `sells_last_1h`, `buys_prior_5h` and `sells_prior_5h`.
+Each window adds up to its corresponding `trade_activity` total. The same fields can appear
+on each compared market, using that market's own observation. A total may be available
+without a direction. The counts describe reported transactions. Whether a particular wallet
+can sell a given amount requires separate evidence.
+
 Set `include_other_markets: true` in MCP or use `include_other_markets=true` on
 `GET /liquidity/{address}` to compare markets in one lookup. When available,
 `market_comparison` lists the current market first, then up to two verified alternatives

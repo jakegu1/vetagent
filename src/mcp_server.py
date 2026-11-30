@@ -143,6 +143,20 @@ _TRADE_ACTIVITY_SCHEMA = {
     "required": ["trades_last_1h", "trades_prior_5h"],
 }
 
+_TARGET_TOKEN_TRADES_SCHEMA = {
+    "type": "object",
+    "description": "Provider-reported buys and sells of the requested token in this market, "
+                   "in the last hour and preceding five hours at the source observation. "
+                   "Reported trades cannot verify a sale from a particular wallet.",
+    "properties": {
+        "buys_last_1h": {"type": "integer", "minimum": 0},
+        "sells_last_1h": {"type": "integer", "minimum": 0},
+        "buys_prior_5h": {"type": "integer", "minimum": 0},
+        "sells_prior_5h": {"type": "integer", "minimum": 0},
+    },
+    "required": ["buys_last_1h", "sells_last_1h", "buys_prior_5h", "sells_prior_5h"],
+}
+
 _MARKET_COMPARISON_SCHEMA = {
     "type": "object",
     "description": "Positive estimates from the liquidity reply's returned chain and provider, "
@@ -175,6 +189,7 @@ _MARKET_COMPARISON_SCHEMA = {
                                       "description": "Accepted USD estimate, rounded to six significant digits."},
                     "liquidity_reserve_check": {"const": "not_checkable"},
                     "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+                    "target_token_trades": _TARGET_TOKEN_TRADES_SCHEMA,
                     "market_retrieved_at": {"type": ["string", "null"],
                                             "description": "VetAgent retrieval time for this row's own listing."},
                     "served_stale": {"const": True, "description": "This row came from stale cached fallback."},
@@ -488,6 +503,8 @@ TOOLS = [
             "Liquidity snapshot for a token's primary trading pair: price, 24h volume, "
             "pair count and the chains it trades on. Optional trade_activity reports buys plus sells "
             "in the last hour and the preceding five hours from that selected pool's raw integer counts. "
+            "Optional target_token_trades splits each window into buys and sells of the requested token "
+            "when the market and token sides can be verified. Reported trades cannot verify your own sale. "
             "Missing counts are omitted; observed zeros remain zero.\n"
             "Set include_other_markets to true to show the current market and up to two more "
             "qualified markets from the same provider and returned network, with no additional upstream request. "
@@ -567,6 +584,7 @@ TOOLS = [
                                    "cannot establish exact cross-response identity. No sell simulation runs."},
                 "best_pair_market_id": _DEXSCREENER_MARKET_ID,
                 "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+                "target_token_trades": _TARGET_TOKEN_TRADES_SCHEMA,
                 "market_comparison": _MARKET_COMPARISON_SCHEMA,
                 "market_selection": {
                     "type": "object", "required": ["status", "requested"],

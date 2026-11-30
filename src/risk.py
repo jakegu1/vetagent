@@ -5408,8 +5408,7 @@ def _compared_market(row, source, chain, target, reads, depth, role):
         if isinstance(symbol, str) and symbol:
             asset["symbol"] = _ascii_safe(symbol)
         market["paired_asset"] = asset
-    if (activity := _pool_trade_activity(row.get("txns"))) is not None:
-        market["trade_activity"] = activity
+    market.update(_liquidity_trades(row, target, source, pool_id or market_id))
     if (reserve := _liquidity_reserve_check(row)) is not None:
         market["liquidity_reserve_check"] = reserve
     if stale:
@@ -5417,7 +5416,7 @@ def _compared_market(row, source, chain, target, reads, depth, role):
     return market
 
 
-def _market_comparison(current, pairs, source, target, reads):
+def _market_comparison(current, pairs, source, target, reads, conflicts):
     """Summarize only qualified rows from the already loaded provider listing."""
     if current is None:
         return {"status": "unavailable", "reason": "no_usable_market"}
@@ -5426,9 +5425,6 @@ def _market_comparison(current, pairs, source, target, reads):
     if chain not in _KNOWN_CHAINS:
         return unavailable
     target = _market_address_key(target)
-    conflicts = (_dex_identity_conflicts(
-        [*pairs, *(row for row, _, _ in reads["rows"].values())], chain)
-        if source == "dexscreener" else set())
     eligible = {}
     selected = None
     for row in _market_candidates(pairs, chain, target):
@@ -5627,12 +5623,21 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         if market is not None:
             retrieved_at, _ = _market_retrieval(market, reads)
             result["market_retrieved_at"] = retrieved_at
+        conflicts = set()
+        if result["status"] == "ok" and market is not None:
+            if source == "dexscreener":
+                conflicts = _dex_identity_conflicts(
+                    [*pairs, *(row for row, _, _ in reads["rows"].values())], _canonical_chain(scoped_chain))
+            identity = result.get("best_pair_address") or result.get("best_pair_market_id")
+            if identity and (identity if scoped_chain == "solana" else identity.lower()) in conflicts:
+                identity = None
+            result.update(_liquidity_trades(market, address, source, identity))
         if include_known_address_balances is True:
             result["known_address_balances"] = await _known_balance_reading(
                 result, requested_hint, scoped_chain, market, pairs or ())
         if include_other_markets is True:
             result["market_comparison"] = _market_comparison(
-                market if result["status"] == "ok" else None, pairs, source, address, reads)
+                market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
         return result
 
     if market_ref is not None:
@@ -5728,9 +5733,6 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     if dex is not None:
         payload["best_pair_dex"] = dex
     payload.update(_liquidity_identity(best, source, address))
-    activity = _pool_trade_activity(best.get("txns"))
-    if activity is not None:
-        payload["trade_activity"] = activity
     reserve_check = _liquidity_reserve_check(best)
     if reserve_check is not None:
         payload["liquidity_reserve_check"] = reserve_check
@@ -5738,26 +5740,45 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
     return await finish(payload, best.get("chainId"), best)
 
 
-def _pool_trade_activity(transactions):
+def _liquidity_trades(market, target, source, identity):
+    chain = market.get("chainId")
+    orientation = None
+    if identity and chain in _KNOWN_CHAINS and source in ("dexscreener", "coingecko", "geckoterminal"):
+        sides = _market_token_sides(market)
+        if all(_validated_chain_pool_id(side, chain) if chain == "solana" else _EVM_RE.fullmatch(side)
+               for side in sides):
+            orientation = _target_trade_orientation(market, target)
+    return _pool_trade_readings(market.get("txns"), orientation)
+
+
+def _pool_trade_readings(transactions, orientation=None):
     """Split the provider's nested trade windows into disjoint counts for one pool."""
     if not isinstance(transactions, dict):
-        return None
+        return {}
     hour = transactions.get("h1")
     six_hours = transactions.get("h6")
     if not isinstance(hour, dict) or not isinstance(six_hours, dict):
-        return None
+        return {}
     buys, sells = hour.get("buys"), hour.get("sells")
     six_buys, six_sells = six_hours.get("buys"), six_hours.get("sells")
     limit = 2**53 - 1  # Exact integer range for callers decoding JSON in JavaScript.
     if not all(type(n) is int and 0 <= n <= limit for n in (buys, sells, six_buys, six_sells)):
-        return None
+        return {}
     if six_buys < buys or six_sells < sells:
-        return None
+        return {}
     last_hour = buys + sells
-    prior_five = (six_buys - buys) + (six_sells - sells)
+    prior_buys, prior_sells = six_buys - buys, six_sells - sells
+    prior_five = prior_buys + prior_sells
     if last_hour > limit or prior_five > limit:
-        return None
-    return {"trades_last_1h": last_hour, "trades_prior_5h": prior_five}
+        return {}
+    result = {"trade_activity": {"trades_last_1h": last_hour, "trades_prior_5h": prior_five}}
+    if orientation:
+        if orientation == "reverse":
+            buys, sells = sells, buys
+            prior_buys, prior_sells = prior_sells, prior_buys
+        result["target_token_trades"] = {"buys_last_1h": buys, "sells_last_1h": sells,
+                                        "buys_prior_5h": prior_buys, "sells_prior_5h": prior_sells}
+    return result
 
 
 def _discovery_pool_id(value, net):
@@ -5821,9 +5842,7 @@ def _parse_new_pool_listing(data, net, kind):
             "volume_24h_usd": _market_round((a.get("volume_usd") or {}).get("h24")),
             "pool_age_days": _age_days(a.get("pool_created_at")),
         }
-        activity = _pool_trade_activity(a.get("transactions"))
-        if activity is not None:
-            parsed[pid]["trade_activity"] = activity
+        parsed[pid].update(_pool_trade_readings(a.get("transactions")))
     return parsed, refs, claims
 
 
