@@ -59,6 +59,112 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'an official pool link routes Enter to one exact lookup and scopes history to its verified base'() {
+    const source = plain(replies[0]), value = source.result.structuredContent;
+    const row = value.comparison_context[0], pool = row.best_pair_address, base = row.address;
+    const quote = '0x' + 'ab'.repeat(20), url = 'https://dexscreener.com/base/' + pool;
+    const unrelated = [{...row, address: quote}, {...row, source: 'geckoterminal'},
+      {...row, best_pair_chain: 'ethereum'}, {...row, best_pair_address: quote}];
+    const saved = new Map([[key, JSON.stringify(unrelated)]]);
+    const b = boot(saved);
+    const paste = (session, address) => { session.nodes.addr.value = address; session.nodes.addr.fire('input'); };
+    paste(b, url + '/?ref=example#chart');
+    assert.equal(b.requests.length, 0);
+    assert.equal(b.nodes.go.hidden, true);
+    b.nodes.addr.fire('keydown', {key: 'Enter', preventDefault() {}});
+    const q = b.requests[0];
+    assert.equal(q.url, 'https://vetagent.dev/mcp');
+    assert.equal(q.body.params.name, 'get_token_liquidity');
+    assert.deepEqual(q.body.params.arguments, {address: url, comparison_context: []});
+    Object.assign(value, {market_selection: {status: 'matched', requested: {chain: 'base', source: 'dexscreener', pool_id: pool}},
+      pool_link_context: {base_address: base, quote_address: quote, base_symbol: 'BASE<', quote_symbol: 'USD&', target_side: 'base'},
+      trade_activity: {trades_last_1h: 3, trades_prior_5h: 7},
+      target_token_trades: {buys_last_1h: 2, sells_last_1h: 1, buys_prior_5h: 3, sells_prior_5h: 4}});
+    q.resolve(source); await tick();
+    assert.match(b.text(), /Base token[^<]*[\s\S]*BASE&lt;/i);
+    assert.match(b.text(), /Quote token[\s\S]*USD&amp;/i);
+    assert.match(b.text(), /trades of the base token[\s\S]*2 buys[^<]*1 sell\b/i);
+    assert.ok(b.text().includes(base) && b.text().includes(quote));
+    assert.equal(JSON.parse(saved.get(key)).length, unrelated.length + 1);
+    for (const session of [b, boot(saved)]) {
+      paste(session, url);
+      const next = session.click(false);
+      assert.deepEqual(next.body.params.arguments.comparison_context, [row]);
+    }
+    paste(b, base); assert.equal(b.nodes.go.hidden, false);
+    b.nodes.go.fire('click');
+    assert.equal(b.requests.at(-1).body.params.name, 'assess_token_risk');
+  },
+  async 'pool links keep manual networks, ignore superseded replies and show provider failure'() {
+    const b = boot(), value = replies[0].result.structuredContent;
+    const pool = value.best_pair_address, url = 'https://dexscreener.com/base/' + pool;
+    b.nodes.addr.value = url; b.nodes.addr.fire('input');
+    b.nodes.chain.value = 'ethereum'; b.nodes.chain.fire('change'); b.click(false);
+    assert.equal(b.requests.length, 0);
+    assert.match(b.text(), /ethereum/i); assert.match(b.text(), /base/i);
+    b.nodes.chain.value = ''; b.nodes.chain.fire('change');
+    const old = b.click(false);
+    b.nodes.addr.value = value.address; b.nodes.addr.fire('input');
+    old.resolve(replies[0]); await tick();
+    assert.equal(b.text(), ''); assert.equal(b.saved.size, 0);
+    b.nodes.addr.value = url; b.nodes.addr.fire('input');
+    const missing = plain(replies[0]);
+    Object.assign(missing.result.structuredContent, {status: 'unavailable',
+      market_selection: {status: 'unavailable', reason: 'source_unavailable'}});
+    b.click(false).resolve(missing); await tick();
+    assert.match(b.text(), /DEX Screener[\s\S]*unavailable/i);
+    assert.doesNotMatch(b.text(), /Current estimate|Baseline saved|\$0\b/);
+    assert.equal(b.saved.size, 0);
+    b.nodes.addr.value = 'https://dexscreener.com.example/base/' + pool; b.nodes.addr.fire('input');
+    b.nodes.go.fire('click');
+    assert.equal(b.requests.length, 2);
+    assert.match(b.text(), /DEX Screener pool link/i);
+  },
+  async 'the verified Solana web slug and canonical pool share only the base-side observation'() {
+    const reply = plain(replies[0]), value = reply.result.structuredContent;
+    const base = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+    const quote = 'So11111111111111111111111111111111111111112';
+    const pool = '5zpyutJu9ee6jFymDGoK7F6S5Kczqtc9FomP3ueKuyA9';
+    const url = 'https://dexscreener.com/solana/', source = 'dexscreener';
+    const row = {...value.comparison_context[0], address: base, best_pair_chain: 'solana', best_pair_address: pool};
+    Object.assign(value, row, {comparison_context: [row], network_selection: {returned_chain: 'solana'},
+      market_selection: {status: 'matched', requested: {chain: 'solana', source, pool_id: pool}},
+      pool_link_context: {base_address: base, quote_address: quote, base_symbol: 'Bonk', quote_symbol: 'SOL', target_side: 'base'}});
+    const b = boot();
+    const check = (session, spelling) => {
+      session.nodes.addr.value = url + spelling; session.nodes.addr.fire('input');
+      return session.click(false);
+    };
+    check(b, pool.toLowerCase()).resolve(reply); await tick();
+    assert.match(b.text(), /Quote token: SOL /);
+    const reopened = boot(b.saved);
+    assert.equal(reopened.nodes.addr.value, url + pool.toLowerCase());
+    assert.equal(reopened.requests.length, 0);
+    const canonical = check(reopened, pool);
+    assert.deepEqual(canonical.body.params.arguments.comparison_context, [row]);
+    canonical.resolve(reply); await tick();
+    assert.deepEqual(check(reopened, pool.toLowerCase()).body.params.arguments.comparison_context, [row]);
+    const different = check(reopened, pool.replace('J', 'j'));
+    assert.deepEqual(different.body.params.arguments.comparison_context, []);
+    const saved = reopened.saved.get(key);
+    different.resolve(reply); await tick();
+    assert.doesNotMatch(reopened.text(), /Current estimate|Base token:|Baseline saved/);
+    assert.equal(reopened.saved.get(key), saved);
+  },
+  async 'a corrupted saved pool label cannot send another market observation'() {
+    const row = replies[0].result.structuredContent.comparison_context[0];
+    const other = '0x' + 'ac'.repeat(20);
+    for (const stored of [
+      {...row, pool_link_id: other},
+      {...row, best_pair_address: 'x', pool_link_id: 'x'},
+      {...row, best_pair_chain: 'solana', best_pair_address: '0'.repeat(44), pool_link_id: '0'.repeat(44)}
+    ]) {
+      const b = boot(new Map([[key, JSON.stringify([stored])]]));
+      b.nodes.addr.value = 'https://dexscreener.com/base/' + other; b.nodes.addr.fire('input');
+      assert.deepEqual(b.click(false).body.params.arguments.comparison_context, []);
+      assert.equal(b.saved.size, 0);
+    }
+  },
   async 'token buys and sells stay with each market and require complete measured windows'() {
     const b = boot(), reply = plain(replies[0]), row = reply.result.structuredContent;
     row.trade_activity = {trades_last_1h: 8, trades_prior_5h: 11};
