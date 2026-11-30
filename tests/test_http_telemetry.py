@@ -885,6 +885,51 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
                                                 for p in ("/api", "/unknown", "/method")))
 
 
+def test_about_identifies_vetagent_in_served_html():
+    import json
+
+    worker = entry.Default()
+    origin = "https://vetagent.dev"
+
+    def fetch(path):
+        return asyncio.run(worker.fetch(FakeRequest(origin + path)))
+
+    response = fetch("/about")
+    body = response.body or ""
+    check("About serves HTML", response.status == 200
+          and "text/html" in (response.headers or {}).get("content-type", ""), str(response.status))
+    check("About has one heading and a self-canonical", body.count("<h1>") == 1
+          and '<link rel="canonical" href="https://vetagent.dev/about">' in body)
+    title = re.findall(r"<title>([^<]+)</title>", body)
+    description = re.findall(r'<meta name="description" content="([^"]+)">', body)
+    other_pages = "\n".join(fetch(path).body or "" for path in ("/", *(
+        path for path in entry.pages.PAGES if path != "/about"
+    )))
+    check("About has a unique short title and a unique description",
+          len(title) == len(description) == 1 and len(title[0]) <= 60
+          and title[0] not in other_pages and description[0] not in other_pages)
+    structured = re.findall(r'<script type="application/ld\+json">(.*?)</script>', body, re.S)
+    organization = json.loads(structured[0]) if len(structured) == 1 else {}
+    check("About identifies the Organization and its own site",
+          organization.get("@type") == "Organization" and organization.get("name") == "VetAgent"
+          and organization.get("url") == origin + "/"
+          and organization.get("logo") == origin + "/og.png"
+          and "https://github.com/jakegu1/vetagent" in organization.get("sameAs", []))
+    check("About explains limitations and provides evidence and feedback links", all(
+        part in body.lower() for part in (
+            "not financial advice", "not a security audit", "not affiliated", "critical check",
+            'href="/method"', "/bench/results.md", "/bench/run_benchmark.py",
+            "mailto:hello@vetagent.dev", "github.com/jakegu1/vetagent/issues",
+        )))
+    check("About requires only HTML", body.count("<script") == len(structured))
+    check("About is linked in the reference navigation",
+          '<a href="/about">About</a>' in (fetch("/api").body or ""))
+    for path in ("/llms.txt", "/llms-full.txt"):
+        check("About is linked in " + path, origin + "/about" in (fetch(path).body or ""))
+    check("About is listed in the sitemap",
+          "<loc>" + origin + "/about</loc>" in (fetch("/sitemap.xml").body or ""))
+
+
 def test_discovery_guide_and_its_runnable_example():
     import contextlib
     import html
