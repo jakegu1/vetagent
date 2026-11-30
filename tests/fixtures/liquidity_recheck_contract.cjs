@@ -74,7 +74,7 @@ const cases = {
     assert.match(primary, /0 buys[^<]*8 sells/i);
     assert.match(primary, /7 buys[^<]*4 sells/i);
     assert.match(primary, /your wallet|a particular wallet/i);
-    assert.match(comparison, /2 buys[^<]*1 sells/i);
+    assert.match(comparison, /2 buys[^<]*1 sell\b/i);
     assert.match(comparison, /8 buys[^<]*3 sells/i);
     assert.doesNotMatch(comparison, /0 buys/);
     delete row.market_comparison;
