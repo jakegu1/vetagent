@@ -277,6 +277,46 @@ const rowCases = {
 
 const cases = {
   ...rowCases,
+  async 'changing discovery filters releases the form and rejects late listing success, failure and unlocks'() {
+    for (const timing of ['old success while pending', 'old failure while pending', 'old success after new', 'old failure after new']) {
+      const b = boot('discovery');
+      const chain = b.nodes['discovery-chain'], form = b.nodes['discovery-form'], button = b.nodes['discovery-go'];
+      chain.value = 'base';
+      b.nodes['discovery-listing'].value = 'trending';
+      b.nodes['discovery-limit'].value = '10';
+      form.fire('submit');
+      chain.value = 'ethereum';
+      chain.fire('change');
+      assert.equal(button.disabled, false, 'filter edit must release pending search');
+      assert.doesNotMatch(b.result('discovery-result'), /on base/i);
+      form.fire('submit');
+      assert.equal(b.requests.length, 2);
+      assert.equal(b.requests[1].request.params.arguments.chain, 'ethereum');
+      assert.equal(button.disabled, true);
+      const finishNew = () => b.requests[1].reply({chain: 'ethereum', status: 'ok',
+        pools: [{name: 'Current result', liquidity_usd: 202, ...foundRow({...original, chain: 'ethereum'})}]});
+      if (timing.endsWith('after new')) { finishNew(); await tick(); }
+      if (timing.startsWith('old success')) {
+        b.requests[0].reply({chain: 'base', status: 'ok', pools: [{name: 'Stale result', liquidity_usd: 101}]});
+      } else {
+        b.requests[0].response(200, {result: {isError: true, content: [{text: 'Old provider failed'}]}});
+      }
+      await tick();
+      const html = b.result('discovery-result');
+      assert.doesNotMatch(html, /Old provider failed|Stale result|\$101|on base/i);
+      if (timing.endsWith('while pending')) {
+        assert.equal(button.disabled, true, 'old finally cannot release new request');
+        assert.match(html, /checking pools on ethereum/i);
+        finishNew();
+        await tick();
+      }
+      assert.equal(button.disabled, false);
+      assert.match(b.result('discovery-result'), /Pools on ethereum[\s\S]*\$202/i);
+      b.nodes['discovery-min-volume'].value = '999';
+      b.nodes['discovery-min-volume'].fire('input');
+      assert.doesNotMatch(b.result('discovery-result'), /\$202|data-pool-action/);
+    }
+  },
   async 'market corroboration gaps preserve the adopted simulation and still pause the unknown verdict'() {
     const marketGap = {dimension: 'sellability', source: 'geckoterminal', reason: 'Distinct seller count unavailable.'};
     const simulatorGap = {dimension: 'sellability', source: 'honeypot.is', reason: 'Simulation evidence incomplete.'};
@@ -536,7 +576,7 @@ const cases = {
     await tick();
     assert.match(b.result('discovery-result'), /Listing failed/);
   },
-  async 'discovery labels late results with the submitted filters and preserves per-pool activity windows'() {
+  async 'accepted discovery results label submitted filters and preserve per-pool activity windows'() {
     const b = boot('discovery');
     b.nodes['discovery-chain'].value = 'base';
     b.nodes['discovery-listing'].value = 'trending';
@@ -544,12 +584,6 @@ const cases = {
     b.nodes['discovery-min-liquidity'].value = '13.5';
     b.nodes['discovery-active'].checked = true;
     b.nodes['discovery-form'].fire('submit');
-    b.nodes['discovery-chain'].value = 'solana';
-    b.nodes['discovery-chain'].fire('change');
-    b.nodes['discovery-min-liquidity'].value = '21';
-    b.nodes['discovery-min-liquidity'].fire('input');
-    b.nodes['discovery-active'].checked = false;
-    b.nodes['discovery-active'].fire('change');
     assert.equal(b.requests.length, 1);
     b.requests[0].reply({status: 'ok', chain: 'base', scanned: 3, count: 2, matched_count: 2,
       sources_ok: ['trending'], sources_failed: [],
