@@ -277,6 +277,30 @@ const rowCases = {
 
 const cases = {
   ...rowCases,
+  async 'a failed repeat pool request keeps the previous source reading separately labeled'() {
+    for (const failure of ['transport', 'tool error', 'source unavailable']) {
+      const b = await listed([foundRow()]);
+      pressRow(b, 'recheck');
+      b.requests[1].reply(receipt());
+      await tick();
+      pressRow(b, 'recheck');
+      if (failure === 'transport') b.requests[2].response(503, '<html>');
+      else if (failure === 'tool error') b.requests[2].response(200,
+        {result: {isError: true, content: [{text: 'Market lookup failed'}]}});
+      else b.requests[2].reply({address, status: 'unavailable',
+        market_selection: {status: 'unavailable', requested: original, reason: 'source_unavailable'}});
+      await tick();
+      const result = b.result('discovery-result');
+      const [current, previous] = result.split('<details><summary>Previous original-source observation</summary>');
+      assert.match(current, failure === 'transport' ? /HTTP 503/ :
+        failure === 'tool error' ? /Market lookup failed/ : /source unavailable/i);
+      assert.doesNotMatch(current, /Pool confirmed|\$742/);
+      assert.ok(previous, 'the earlier reading must be recoverable after ' + failure);
+      assert.match(previous, /Pool confirmed/);
+      assert.ok(previous.includes(checkedAt) && previous.includes('$742') && previous.includes('geckoterminal'));
+      assert.equal(b.requests.length, 3);
+    }
+  },
   async 'changing discovery filters releases the form and rejects late listing success, failure and unlocks'() {
     for (const timing of ['old success while pending', 'old failure while pending', 'old success after new', 'old failure after new']) {
       const b = boot('discovery');
