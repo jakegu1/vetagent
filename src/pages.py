@@ -1049,16 +1049,17 @@ _DISCOVERY_SCRIPT = r"""
 
   function invalidateRows() {
     generation++;
-    if (listing) { redraw(); }
+    listing = null;
+    output.innerHTML = '';
+    button.disabled = false;
   }
   ['chain', 'listing', 'active'].forEach(name => field(name).addEventListener('change', invalidateRows));
   ['limit', 'min-liquidity', 'min-volume'].forEach(name => field(name).addEventListener('input', invalidateRows));
 
   form.addEventListener('submit', async function (event) {
     event.preventDefault();
-    if (button.disabled) { return; }
-    var submittedGeneration = ++generation;
-    listing = null;
+    invalidateRows();
+    var submittedGeneration = generation;
     var args = {chain: field('chain').value, listing: field('listing').value, limit: Number(field('limit').value)};
     var liquidity = field('min-liquidity').value.trim(), volume = field('min-volume').value.trim();
     if (liquidity) { args.min_liquidity_usd = Number(liquidity); }
@@ -1073,6 +1074,7 @@ _DISCOVERY_SCRIPT = r"""
     output.innerHTML = '<p>Checking pools on ' + esc(args.chain) + '…</p>' + submittedFilters(args);
     try {
       var value = await postMcp('find_new_hot_pools', args, 'vetagent-landing-demo', 1);
+      if (submittedGeneration !== generation) { return; }
       listing = {value: value, requested: args, version: submittedGeneration, assessments: new Map(),
         states: Array.isArray(value && value.pools) ? value.pools.slice(0, args.limit).map(function (pool) {
           return {args: rowHandoff(pool, args.chain, value.network)};
@@ -1080,11 +1082,12 @@ _DISCOVERY_SCRIPT = r"""
       showDiscovery(value, args);
     }
     catch (error) {
+      if (submittedGeneration !== generation) { return; }
       listing = null;
       output.innerHTML = '<p>Discovery failed on ' + esc(args.chain) + '. ' + esc(error.message) + '</p>' +
         submittedFilters(args);
     }
-    finally { button.disabled = false; }
+    finally { if (submittedGeneration === generation) { button.disabled = false; } }
   });
 """
 _DISCOVERY_BODY = """
