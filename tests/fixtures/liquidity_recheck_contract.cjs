@@ -10,6 +10,7 @@ const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const plain = value => JSON.parse(JSON.stringify(value));
 const key = 'vetagent.liquidity.v1';
+const pinKey = 'vetagent.liquidity.pin.v1';
 const balanceOption = 'include-known-address-balances';
 
 function boot(saved = new Map(), broken = false) {
@@ -26,8 +27,8 @@ function boot(saved = new Map(), broken = false) {
   if (chosen && nodes.chain) nodes.chain.value = chosen[1];
   const forbidden = () => { throw Error('unexpected browser side effect'); };
   const storage = {getItem(k) { if (broken) throw Error('blocked'); return saved.get(k) || null; },
-    setItem(k, v) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.set(k, v); },
-    removeItem(k) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.delete(k); }};
+    setItem(k, v) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.set(k, v); },
+    removeItem(k) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.delete(k); }};
   const sandbox = {document: {getElementById: id => nodes[id], querySelectorAll: () => []},
     localStorage: storage, sessionStorage: {getItem: forbidden, setItem: forbidden},
     console: {log: forbidden, warn: forbidden, error: forbidden},
