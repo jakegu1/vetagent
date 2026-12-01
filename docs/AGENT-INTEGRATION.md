@@ -172,6 +172,15 @@ and a `market_ref` from the provider that listed the pool. With HTTP, use
 result of the exact-pool lookup. Rows with incomplete or conflicting pool identity
 may omit `liquidity_args`.
 
+The [discovery page](https://vetagent.dev/tools/find-new-hot-pools) offers these
+checks per row. A GeckoTerminal source failure can be followed by one explicit
+CoinGecko observation retaining the same network, token, pool ID and specified
+venue. Keep the original failure and the other source's reading separate.
+For token risk, request `require_requested_network=true` and `verbose=true`.
+Compare the adopted provider's `reported_chain` and `reported_pool` with the
+listed pool before interpreting a reported simulation. The engine's displayed
+pool and the pool it requested cannot establish what the provider tested.
+
 After checking that the discovered row has `assessment_args`, use the existing local
 adapter to enforce the returned-chain check:
 
