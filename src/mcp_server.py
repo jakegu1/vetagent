@@ -1030,9 +1030,13 @@ async def _call_tool(req_id, params):
 
     try:
         if name == "assess_token_risk":
+            hint = args.get("chain_hint")
+            # Only REST documents chain as an alias. A second explicit value may
+            # conflict, but a lone extra field must not replace MCP's default scope.
+            hints = (hint, args.get("chain")) if hint else (hint,)
             result = await _assess_request(
-                args.get("address", ""), (args.get("chain_hint"), args.get("chain")),
-                _as_bool(args.get("verbose", False)), args.get("require_requested_network", False))
+                args.get("address", ""), hints, _as_bool(args.get("verbose", False)),
+                args.get("require_requested_network", False))
         elif name == "get_token_liquidity":
             context = liquidity_comparison.validate_context(args.get("comparison_context", []))
             options = ({"include_known_address_balances": True}
