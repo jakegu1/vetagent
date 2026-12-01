@@ -5809,14 +5809,17 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
                     "quote_symbol": _ascii_safe(market["quoteToken"].get("symbol")), "target_side": "base",
                 }
         conflicts = set()
-        if market is not None and (result["status"] == "ok" or link and result["status"] == "unpriced"):
+        exact_unpriced = (result["status"] == "unpriced"
+                          and (market_selection or {}).get("status") == "matched")
+        if market is not None and (result["status"] == "ok" or exact_unpriced):
             if source == "dexscreener":
                 conflicts = _dex_identity_conflicts(
                     [*pairs, *(row for row, _, _ in reads["rows"].values())], _canonical_chain(scoped_chain))
             identity = result.get("best_pair_address") or result.get("best_pair_market_id")
             if identity and (identity if scoped_chain == "solana" else identity.lower()) in conflicts:
                 identity = None
-            result.update(_liquidity_trades(market, address, source, identity))
+            if identity or not exact_unpriced:
+                result.update(_liquidity_trades(market, address, source, identity))
         if include_known_address_balances is True:
             result["known_address_balances"] = await _known_balance_reading(
                 result, requested_hint, scoped_chain, market, pairs or ())
