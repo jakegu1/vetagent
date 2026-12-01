@@ -1014,6 +1014,7 @@ _DISCOVERY_SCRIPT = r"""
     var args = separate ? {...original, market_ref: {...original.market_ref, source: 'coingecko'}} : original;
     var slot = separate ? 'alternate' : 'original';
     var title = separate ? '<h4>Separate observation from CoinGecko</h4>' : '';
+    var confirmedOriginal = false;
     if (separate) { row.alternateUsed = true; }
     row[slot] = title + '<p>Checking the selected pool…</p>';
     redraw();
@@ -1023,13 +1024,16 @@ _DISCOVERY_SCRIPT = r"""
       row[slot] = title + result.html;
       if (!separate) {
         row.offerAlternate = !!result.offerAlternate && !row.alternateUsed;
-        if (result.confirmed) { row.lastOriginal = result.html; }
-        else if (row.lastOriginal) { row.original += '<details><summary>Previous original-source observation</summary>' +
-          row.lastOriginal + '</details>'; }
+        confirmedOriginal = result.confirmed === true;
+        if (confirmedOriginal) { row.lastOriginal = result.html; }
         if (Number.isFinite(result.time)) { row.originalTime = Math.max(result.time, row.originalTime || 0); }
       }
     } catch (error) { row[slot] = title + '<p>Market recheck unavailable. ' + esc(error.message) + '</p>'; }
     finally {
+      if (!separate && !confirmedOriginal && row.lastOriginal) {
+        row.original += '<details><summary>Previous original-source observation</summary>' +
+          row.lastOriginal + '</details>';
+      }
       row.marketBusy = false;
       if (view === listing && view.version === generation) { redraw(); }
     }
