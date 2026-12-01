@@ -69,7 +69,7 @@ curl 'https://vetagent.dev/assess/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2?cha
 
 | Tool | What it does |
 |---|---|
-| **`assess_token_risk(address, chain_hint?)`** | Core. Aggregates multi-chain liquidity / contract safety (honeypot or rug check) / pool freshness into a structured risk verdict + agent recommendation. |
+| **`assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)`** | Core. Aggregates multi-chain liquidity / contract safety (honeypot or rug check) / pool freshness into a structured risk verdict + agent recommendation. |
 | **`get_token_liquidity(address)`** | Best-pair liquidity snapshot: price, 24h volume, cross-chain count. |
 | **`find_new_hot_pools(chain, limit, listing)`** | Scan a chain (default `solana`); `listing` defaults to `mixed`, or select `trending` for active-pool discovery. |
 
@@ -99,6 +99,14 @@ curl 'https://vetagent.dev/assess/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2?cha
 | `low` | No fatal signal found across the checks that ran | Continue normal evaluation; this is not a safety guarantee or order permission |
 | `unknown` | **A critical dimension could not be checked** | Retry only with valid infrastructure/mixed retry guidance; otherwise abstain. Never use it to justify a trade |
 
+For an assessment limited to an explicit supported network, set
+`require_requested_network: true` in MCP arguments or the REST POST body, or
+`require_requested_network=true` in the REST GET query along with `chain_hint`.
+A scope refusal is HTTP 422 with code `assessment_scope_unconfirmed` on REST.
+On MCP it is a tool error beginning with `assessment_scope_unconfirmed:`. A
+verified same-network reply follows the ordinary verdict contract, including unknown.
+Omitting the option preserves the network preference behavior.
+
 `confidence` measures **how complete the input data was**, not how safe the token is.
 `evidence.data_gaps` lists exactly which checks could not run and why.
 The recommendation names the simulation provider and its relation to the displayed
@@ -120,7 +128,13 @@ distinct pools before the limit. Its `ok` means that selected list was observed,
 an empty list. A failed selected listing is an error, never a substitution with new pools.
 Mixed `ok` still means both listings answered; `partial` means only one did.
 Inspect `pool_age_days`, current `liquidity_usd` and `volume_24h_usd`; missing values are
-unknown. Trending, age and one liquidity observation do not establish sustained funding,
+unknown. Optional `min_liquidity_usd` and `min_volume_24h_usd` are inclusive finite
+nonnegative amounts. `require_activity_both_windows: true` requires at least one
+trade in the last hour and the preceding five hours. These filters apply after
+deduplication and before the result limit. When filters are active, `matched_count`
+counts matching observed pools before the limit and coverage still describes the
+source listings. REST uses query parameters with the same names.
+Trending, age and one liquidity observation do not establish sustained funding,
 exit availability or safety. Discovery adds no assessment or ranking.
 
 For valid EVM pool addresses (20 bytes), EVM pool IDs (32 bytes), and Solana base58
@@ -168,7 +182,8 @@ args = discovered_row["assessment_args"]
 request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
            "params": {"name": "assess_token_risk", "arguments": args}}
 # Send request with your existing MCP transport and retain its actual status and envelope.
-advice = route_mcp(response_envelope, actual_http_status, expected_chain=args["chain_hint"])
+advice = route_mcp(response_envelope, actual_http_status,
+                   expected_chain=args["chain_hint"], expected_address=args["address"])
 ```
 
 ### Consuming permission evidence
@@ -513,7 +528,8 @@ flag supplies history. The adapter does not track attempts, store state, or perf
 This adapter validates only consumed status, envelope, verdict, unknown-guidance fields and
 caller-supplied retry context.
 When `expected_chain` is provided, it also requires an evidence object with a valid,
-exactly matching `chain_searched`. The keyword-only context accepts the canonical names
+exactly matching `chain_searched` and rejects contradictory pool or network-selection
+metadata. The keyword-only context accepts the canonical names
 `ethereum`, `bsc`, `base`, `polygon`, `arbitrum`, `optimism`, `avalanche` and `solana`.
 Aliases, case changes and other values abstain with `invalid_expected_chain`; missing or
 invalid observed context yields `chain_context_unavailable`, and a different supported
@@ -522,6 +538,10 @@ The CLI uses the same policy through `--expected-chain base`. Omitting the conte
 passing `None` in Python) preserves existing routing. Existing transport/envelope errors
 take priority, and the caller-owned retry budget still applies to matching-chain responses.
 An `expected_chain` field in response JSON does not supply caller context.
+Use `expected_address` in Python or `--expected-address` on the CLI to bind the
+response to the caller's full token address. EVM hex letter case is normalized.
+A Solana address must be valid 32-byte base58 and is matched exactly. A missing,
+invalid or different response address abstains without a retry.
 It does not validate the complete assessment schema: for example, a low response with a malformed
 unused score can still continue evaluation. `checked_at` and `evidence_max_age_seconds` remain
 response context; an integrator must apply its own pre-registered freshness/workflow policy.
