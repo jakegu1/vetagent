@@ -342,13 +342,15 @@ const cases = {
   },
   async 'result uses submitted asset, chosen and returned scopes'() {
     const b = boot(); b.select('ethereum'); b.enter('0xsubmitted');
-    b.nodes.addr.value = '0xedited'; b.select('solana');
     b.requests[0].resolve(response(verdict('base'))); await tick();
     assert.match(b.text(), /0xsubmitted/); assert.doesNotMatch(b.text(), /0xedited|solana/);
     assert.match(b.text(), /Selected network:[\s\S]*ethereum/i);
     assert.match(b.text(), /Assessment network:[\s\S]*base/i);
     assert.match(b.text(), /unknown/); assert.match(b.text(), /Critical checks missing/);
     assert.match(b.text(), /Upstream unavailable/);
+    b.nodes.addr.value = '0xedited'; b.select('solana');
+    assert.equal(b.text(), '', 'changed inputs invalidate the preceding scope');
+    assert.equal(b.requests.length, 1, 'editing a form does not submit it');
   },
   async 'a foreign low rating names its network beside the rating and describes the lookup'() {
     const b = boot(); b.select('bsc'); b.enter('0xsubmitted');

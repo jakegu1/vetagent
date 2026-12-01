@@ -5819,6 +5819,147 @@ def test_exact_coingecko_pool_link_checks_both_tokens_before_showing_an_estimate
             check("DEX-only Solana alias carries no cold CoinGecko retry target",
                   len(calls) == 1 and limited["market_selection"].get("coingecko_retry_pool_id") is None)
 
+
+def test_batch_strict_assessment_mcp_contract():
+    calls = []
+    ordinary = {"address": "0x" + "1" * 40, "risk_level": "unknown", "risk_score": 12,
+                "evidence": {"chain_searched": "ethereum"}, "signals": [{"name": "Retained warning"}]}
+
+    class AssessmentScopeError(ValueError):
+        pass
+
+    async def assess(address, chain_hint=None, verbose=False, **options):
+        calls.append((address, chain_hint, verbose, options))
+        if options and risk._canonical_chain(chain_hint) == "bsc":
+            raise AssessmentScopeError("Requested bsc; observed ethereum.")
+        return ordinary
+
+    def invoke(args):
+        return call({"jsonrpc": "2.0", "id": 201, "method": "tools/call",
+                     "params": {"name": "assess_token_risk", "arguments": args}})
+
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "assess_token_risk")
+    definition = tool["inputSchema"]["properties"].get("require_requested_network", {})
+    check("batch assessment schema declares opt-in strict chain",
+          definition.get("type") == "boolean" and definition.get("default") is False)
+    with (patch.object(risk, "assess", assess),
+          patch.object(risk, "AssessmentScopeError", AssessmentScopeError, create=True)):
+        args = {"address": ordinary["address"], "chain_hint": "eth"}
+        for extra in ({}, {"require_requested_network": False}, {"require_requested_network": True}):
+            reply = invoke(args | extra).get("result", {})
+            check("batch strict matching unknown preserves the raw assessment", reply.get("structuredContent") == ordinary)
+            forwarded = {"require_requested_network": True} if extra.get("require_requested_network") else {}
+            check("batch optional strict keyword preserves legacy signatures", calls[-1][-1] == forwarded)
+        reply = invoke(args | {"chain_hint": "bsc", "require_requested_network": True}).get("result", {})
+        check("batch foreign strict MCP refusal has a stable code and no rating",
+              reply.get("isError") is True and "structuredContent" not in reply
+              and (reply.get("content") or [{}])[0].get("text", "").startswith("assessment_scope_unconfirmed:"))
+        for invalid in ({"address": {"private": 1}}, {"chain_hint": {"private": 1}},
+                        {"chain_hint": False}, {"require_requested_network": "true"},
+                        {"chain_hint": "bscx", "require_requested_network": True},
+                        {"chain_hint": None, "require_requested_network": True}):
+            before = len(calls)
+            reply = invoke(args | invalid).get("result", {})
+            check("batch invalid MCP assessment arguments fail before calling the engine",
+                  reply.get("isError") is True and "structuredContent" not in reply and len(calls) == before
+                  and "private" not in str(reply) and "Tool execution failed" not in str(reply))
+
+
+def test_batch_discovery_mcp_filter_contract():
+    calls = []
+    ordinary = {"status": "partial", "scanned": 12, "count": 1, "pools": [{"pool_id": "example"}]}
+
+    async def discover(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ordinary | ({"matched_count": 4} if kwargs else {})
+
+    def invoke(args):
+        return call({"jsonrpc": "2.0", "id": 202, "method": "tools/call",
+                     "params": {"name": "find_new_hot_pools", "arguments": args}}).get("result", {})
+
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "find_new_hot_pools")
+    inputs = tool["inputSchema"]["properties"]
+    outputs = tool["outputSchema"]["properties"]
+    filters = {"min_liquidity_usd": 0, "min_volume_24h_usd": 15.25,
+               "require_activity_both_windows": True}
+    check("batch discovery schema declares every filter and the optional matched count",
+          set(filters) <= set(inputs) and outputs.get("matched_count", {}).get("type") == "integer")
+    with patch.object(risk, "new_pools", discover):
+        arguments = {"chain": "base", "limit": 2, "listing": "trending"}
+        checked = invoke(arguments | filters)
+        check("batch MCP forwards the exact filters and preserves partial with count",
+              calls[-1] == (("base", 2, "trending"), filters)
+              and checked.get("structuredContent") == ordinary | {"matched_count": 4})
+        check("batch unfiltered discovery remains byte-compatible with old arguments",
+              invoke(arguments).get("structuredContent") == ordinary
+              and calls[-1] == (("base", 2, "trending"), {}))
+        for invalid in ({"min_liquidity_usd": -1}, {"min_volume_24h_usd": "10"},
+                        {"min_volume_24h_usd": float("inf")}, {"min_liquidity_usd": True},
+                        {"min_liquidity_usd": None}, {"require_activity_both_windows": 1}):
+            before = len(calls)
+            result = invoke(arguments | invalid)
+            check("batch invalid MCP discovery filters do not reach the engine",
+                  result.get("isError") is True and len(calls) == before)
+
+
+def test_batch_policy_binds_real_response_target():
+    module = _a2_module()
+    base = {"address": "0x" + "aB" * 20, "risk_level": "low",
+            "evidence": {"chain_searched": "base", "best_pair": {"chain": "base"}}}
+    mint = "So11111111111111111111111111111111111111112"
+    sol = {"address": mint, "risk_level": "low", "evidence": {"chain_searched": "solana"}}
+    conflicts = [
+        dict(base, evidence={"chain_searched": "base", "best_pair": {"chain": "ethereum"}}),
+        dict(base, network_selection={"requested_chain": "base", "returned_chain": "ethereum",
+                                      "status": "different"}),
+        dict(base, network_selection={"requested_chain": "base", "status": "unresolved"}),
+        dict(base, network_selection={"requested_chain": "ethereum", "returned_chain": "base",
+                                      "status": "matched"}),
+    ]
+    for route, wrap in ((module.route_http, lambda value: value), (module.route_mcp, _a2_envelope)):
+        for value in conflicts:
+            checked = route(wrap(value), 200, expected_chain="base")
+            check("batch policy refuses contradictory metadata without losing older arguments",
+                  checked["action"] == "abstain" and checked["retry_after_seconds"] is None)
+            check("batch policy without expected context retains legacy routing",
+                  route(wrap(value), 200)["action"] == "continue_evaluation")
+        try:
+            results = [
+                route(wrap(base), 200, expected_chain="base", expected_address=base["address"].lower()),
+                route(wrap(base), 200, expected_chain="base", expected_address="0x" + "1" * 40),
+                route(wrap(dict(base, address=None)), 200, expected_address=base["address"]),
+                route(wrap(sol), 200, expected_chain="solana", expected_address=mint),
+                route(wrap(sol), 200, expected_chain="solana", expected_address=mint.lower()),
+                route(wrap(sol), 200, expected_address="1" * 31),
+            ]
+        except TypeError:
+            results = []
+        check("batch policy verifies complete EVM and exact valid Solana token identity",
+              [result["action"] for result in results] ==
+              ["continue_evaluation", "abstain", "abstain", "continue_evaluation", "abstain", "abstain"])
+
+
+
+def test_batch_liquidity_schema_bounds_market_alternatives():
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "get_token_liquidity")
+    output = tool["outputSchema"]
+    fields = output["properties"]
+    alternatives = fields.get("market_alternatives", {})
+    row_list = alternatives.get("properties", {}).get("markets", {})
+    alternate = row_list.get("items", {})
+    comparison = fields["market_comparison"]["properties"]["markets"]["items"]
+    check("batch alternatives are optional, separate and bounded to two other markets",
+          "market_alternatives" not in output["required"]
+          and set(alternatives.get("required", [])) ==
+          {"status", "chain", "source", "eligible_markets", "shown_markets", "markets"}
+          and row_list.get("maxItems") == 2 and "minItems" not in row_list
+          and alternate.get("properties", {}).get("role") == {"const": "other"})
+    check("batch alternatives reuse full market row evidence and matched-unpriced trade fields",
+          alternate.get("oneOf") == comparison["oneOf"]
+          and set(alternate.get("properties", ())) == set(comparison["properties"])
+          and {"trade_activity", "target_token_trades"} <= set(fields))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)

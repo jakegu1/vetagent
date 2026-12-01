@@ -928,7 +928,8 @@ def test_discovery_guide_and_its_runnable_example():
     handoff = {"address": "So11111111111111111111111111111111111111112", "chain_hint": "solana"}
     client_headers = []
 
-    def run_example(pools, returned_chain="solana", status="ok", tool_error=False, stale=False):
+    def run_example(pools, returned_chain="solana", status="ok", tool_error=False, stale=False,
+                    assessment_overrides=None):
         calls = []
         def respond(request, **kwargs):
             client_headers.append((request.get_header("User-agent"), request.get_header("X-mcp-client")))
@@ -939,7 +940,9 @@ def test_discovery_guide_and_its_runnable_example():
                 if stale:
                     data["served_stale"] = [{"source": "trending", "age_seconds": 300}]
             else:
-                data = {"risk_level": "unknown", "evidence": {"chain_searched": returned_chain}}
+                data = {"address": handoff["address"], "risk_level": "unknown",
+                        "evidence": {"chain_searched": returned_chain}}
+                data.update(assessment_overrides or {})
             return io.BytesIO(json.dumps({"result": {"isError": tool_error,
                                                      "structuredContent": data}}).encode())
         output = io.StringIO()
@@ -961,6 +964,16 @@ def test_discovery_guide_and_its_runnable_example():
     calls, result = run_example([row], returned_chain="base")
     check("example withholds a verdict for a different returned chain",
           len(calls) == 2 and "network" in result and "unknown" not in result)
+    for label, overrides in (
+        ("same chain and different address", {"address": "11111111111111111111111111111111"}),
+        ("contradictory pool scope", {"evidence": {"chain_searched": "solana",
+                                                   "best_pair": {"chain": "base"}}}),
+        ("contradictory selection", {"network_selection": {"requested_chain": "solana",
+                                                            "returned_chain": "base", "status": "different"}}),
+    ):
+        calls, result = run_example([row], assessment_overrides={"risk_level": "low", **overrides})
+        check("public example withholds low for " + label,
+              len(calls) == 2 and "low" not in result and bool(result))
     for label, pools, status, error in [("empty", [], "ok", False),
                                         ("no token handoff", [{}], "ok", False),
                                         ("incomplete", [row], "partial", False),
@@ -2083,6 +2096,139 @@ def test_t119_curve_market_never_becomes_a_balance_account():
               and "address" not in reading["balances"]["pool"], str((reading, requests)))
 
     asyncio.run(run())
+
+
+
+def test_batch_assessment_and_discovery_rest_contract():
+    import json
+    from unittest.mock import patch
+
+    calls = []
+    assessment = {"address": ADDRESS.lower(), "risk_level": "unknown", "risk_score": 12,
+                  "evidence": {"chain_searched": "ethereum"}, "signals": [{"name": "Retained warning"}]}
+    discovery = {"status": "partial", "scanned": 10, "count": 1, "pools": [{"pool_id": "example"}]}
+
+    class AssessmentScopeError(ValueError):
+        pass
+
+    async def assess(addr, chain_hint=None, verbose=False, **options):
+        calls.append(("assess", addr, chain_hint, verbose, options))
+        if options and risk._canonical_chain(chain_hint) == "bsc":
+            raise AssessmentScopeError("Requested bsc; observed ethereum.")
+        return assessment
+
+    async def discover(*args, **options):
+        calls.append(("discover", args, options))
+        return discovery | ({"matched_count": 3} if options else {})
+
+    def invoke(path, *, method="GET", body=None):
+        class Request(FakeRequest):
+            async def text(self):
+                return json.dumps(body)
+        reply = asyncio.run(entry.Default().fetch(Request("https://offline.invalid"+path, method=method)))
+        return reply.status, json.loads(reply.body)
+
+    path = "/assess/" + ADDRESS
+    with (patch.object(risk, "assess", assess), patch.object(risk, "new_pools", discover),
+          patch.object(risk, "AssessmentScopeError", AssessmentScopeError, create=True),
+          patch.object(entry, "_record", lambda *args: None)):
+        for url, kwargs in (
+            (path + "?chain_hint=bsc&require_requested_network=true", {}),
+            ("/assess", {"method": "POST", "body": {"address": ADDRESS, "chain_hint": "bsc",
+                                                    "require_requested_network": True}}),
+        ):
+            status, body = invoke(url, **kwargs)
+            check("batch REST scope refusal retains no foreign top-level facts",
+                  status == 422 and body.get("error") == "assessment_scope_unconfirmed"
+                  and "risk_level" not in body and "risk_score" not in body)
+        for query, strict in (
+            ("chain_hint=eth&chain_hint=ethereum&chain=mainnet", False),
+            ("chain_hint=ethereum&require_requested_network=false", False),
+            ("chain_hint=ethereum&require_requested_network=true", True),
+        ):
+            status, body = invoke(path + "?" + query)
+            forwarded = {"require_requested_network": True} if strict else {}
+            check("batch REST preserves legitimate aliases and verified unknown facts",
+                  status == 200 and body == assessment and calls[-1][-1] == forwarded)
+        for query in ("chain_hint=bsc&chain_hint=ethereum", "chain_hint=base&chain=bsc",
+                      "require_requested_network=yes", "chain_hint=eth&require_requested_network=maybe"):
+            before = len(calls)
+            status, body = invoke(path + "?" + query)
+            check("batch REST refuses conflicting selectors and ill-formed opt-ins before engine work",
+                  status == 400 and body.get("error") == "invalid_request" and before == len(calls))
+        for extra in ({"address": {"secret": True}}, {"chain_hint": {"secret": True}},
+                      {"chain_hint": False}, {"require_requested_network": 1},
+                      {"chain_hint": "bscx", "require_requested_network": True},
+                      {"chain_hint": "base", "chain": "eth"}):
+            before = len(calls)
+            status, body = invoke("/assess", method="POST", body={"address": ADDRESS, **extra})
+            check("batch REST bad POST args are typed, private-safe 400s before engine work",
+                  status == 400 and body.get("error") == "invalid_request" and before == len(calls)
+                  and "secret" not in str(body) and "strip" not in str(body))
+        for url, options in (
+            ("/new-pools?chain=base&listing=trending",
+             {}),
+            ("/new-pools?chain=base&listing=trending&min_liquidity_usd=0&min_volume_24h_usd=15.25"
+             "&require_activity_both_windows=true",
+             {"min_liquidity_usd": 0, "min_volume_24h_usd": 15.25, "require_activity_both_windows": True}),
+        ):
+            status, result = invoke(url)
+            check("batch REST preserves discovery source coverage, matched rows and no-filter shape",
+                  status == 200 and result == discovery | ({"matched_count": 3} if options else {})
+                  and calls[-1] == ("discover", ("base", 10, "trending"), options))
+        for query in ("min_liquidity_usd=-1", "min_liquidity_usd=", "min_volume_24h_usd=inf",
+                      "require_activity_both_windows=perhaps", "min_volume_24h_usd=1&min_volume_24h_usd=2"):
+            before = len(calls)
+            status, result = invoke("/new-pools?" + query)
+            check("batch REST invalid discovery filters make no engine call",
+                  status == 400 and result.get("error") == "invalid_request" and before == len(calls))
+
+
+
+def test_batch_browser_routes_and_discovery_attribution():
+    from importlib.util import module_from_spec, spec_from_file_location
+    import json
+    from unittest.mock import patch
+
+    routes = {"home": "/", "checker": "/honeypot-check", "discovery": "/tools/find-new-hot-pools"}
+    worker = entry.Default()
+    html = {}
+    for name, path in routes.items():
+        reply = asyncio.run(worker.fetch(FakeRequest("https://vetagent.dev" + path)))
+        check("batch browser opens the actual " + name + " route",
+              reply.status == 200 and "text/html" in reply.headers["content-type"])
+        html[name] = reply.body
+    runner = os.path.join(ROOT, "tests", "fixtures", "batch_web_contract.cjs")
+    result = subprocess.run(["node", runner], input=json.dumps(html), encoding="utf-8",
+                            capture_output=True, timeout=30)
+    check("batch browser test exercises the three public routes with served scripts",
+          result.returncode == 0, result.stdout + result.stderr)
+
+    spec = spec_from_file_location("batch_usage_classifier", os.path.join(ROOT, "bench", "usage.py"))
+    usage = module_from_spec(spec)
+    spec.loader.exec_module(usage)
+    captured = []
+
+    class Request(FakeRequest):
+        async def json(self):
+            return {"jsonrpc": "2.0", "id": 203, "method": "tools/call",
+                    "params": {"name": "find_new_hot_pools", "arguments": {"chain": "base"}}}
+
+    async def local_discovery(*args, **kwargs):
+        return {"status": "ok", "scanned": 0, "count": 0, "pools": []}
+
+    common = {"origin": "https://vetagent.dev", "user-agent": "Mozilla/5.0"}
+    try_headers = [common | {"x-mcp-client": "vetagent-landing-demo"}, common,
+                   common | {"origin": "https://independent-client.example"}]
+    with (patch.object(risk, "new_pools", local_discovery),
+          patch.object(entry, "_record", lambda env, blobs, doubles: captured.append(blobs))):
+        for headers in try_headers:
+            response = asyncio.run(worker.fetch(Request("https://vetagent.dev/mcp", method="POST", headers=headers)))
+            check("batch browser discovery uses the ordinary worker tool path", response.status == 200)
+    clients = [row[3] for row in captured if row[0:2] == ["tools/call", "find_new_hot_pools"]]
+    check("batch browser discovery tag and same-origin fallback are excluded from external usage",
+          clients == ["vetagent-landing-demo", "vetagent-landing-demo", "mozilla"]
+          and [usage.is_self(client) for client in clients] == [True, True, False], str(clients))
 
 
 def main():
