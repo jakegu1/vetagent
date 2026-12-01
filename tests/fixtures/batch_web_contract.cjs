@@ -277,6 +277,31 @@ const rowCases = {
 
 const cases = {
   ...rowCases,
+  async 'market corroboration gaps preserve the adopted simulation and still pause the unknown verdict'() {
+    const marketGap = {dimension: 'sellability', source: 'geckoterminal', reason: 'Distinct seller count unavailable.'};
+    const simulatorGap = {dimension: 'sellability', source: 'honeypot.is', reason: 'Simulation evidence incomplete.'};
+    for (const [name, supplied, complete] of [
+      ['market alone', {data_gaps: [marketGap]}, true],
+      ['two sources', {data_gaps: [marketGap, simulatorGap]}, false],
+      ['unexpected source', {data_gaps: [{...marketGap, source: 'other'}]}, false],
+      ['legacy without gap details', {}, true], ['malformed list', {data_gaps: null}, false]
+    ]) {
+      const b = await listed([foundRow()]);
+      pressRow(b, 'scope');
+      b.requests[1].reply({address, risk_level: 'unknown', evidence: {chain_searched: 'base',
+        honeypot: {simulation_success: true, sell_tax: 0, holder_analysis: {holders: 100, failed: 9, siphoned: 0}},
+        pool_link_details: {adopted_response: 'default', reported_chain: 'base', reported_pool: pool, reason: null},
+        ...supplied}});
+      await tick();
+      const visible = b.result('discovery-result').split('<details>')[0];
+      assert.equal(/Provider reported a completed simulation/i.test(visible), complete, name);
+      assert.match(visible, /Token risk: unknown/i);
+      assert.match(visible, /Keep automated actions paused/i);
+      assert.match(visible, /9 of 100/);
+      if (name === 'market alone') assert.match(visible, /market corroboration[\s\S]*distinct seller count/i);
+      if (name === 'legacy without gap details') assert.match(visible, /missing-check details were not supplied/i);
+    }
+  },
   async 'editing either risk input invalidates a completed or pending result on each entry'() {
     for (const surface of ['home', 'checker']) {
       for (const change of [[other, undefined], [undefined, 'bsc']]) {
