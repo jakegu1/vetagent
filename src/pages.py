@@ -706,7 +706,13 @@ _DISCOVERY_CSS = """
  #discovery-go:disabled{opacity:.65}
  #discovery-result{margin:.85rem 0}
  #discovery-result li{margin:.8rem 0}
- #discovery-result button{min-height:44px;max-width:100%;padding:.35rem .65rem;font:inherit;cursor:pointer}
+ #discovery-result button{
+   min-height:44px;
+   max-width:fit-content;
+   overflow-wrap:anywhere;
+   padding:.35rem .65rem;
+   font:inherit;
+   cursor:pointer}
  #discovery-result button[aria-disabled=true]{opacity:.65;cursor:wait}
  #discovery-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
  .pool-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}
