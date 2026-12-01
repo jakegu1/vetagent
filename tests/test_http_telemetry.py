@@ -2085,6 +2085,92 @@ def test_t119_curve_market_never_becomes_a_balance_account():
     asyncio.run(run())
 
 
+
+def test_batch_assessment_and_discovery_rest_contract():
+    import json
+    from unittest.mock import patch
+
+    calls = []
+    assessment = {"address": ADDRESS.lower(), "risk_level": "unknown", "risk_score": 12,
+                  "evidence": {"chain_searched": "ethereum"}, "signals": [{"name": "Retained warning"}]}
+    discovery = {"status": "partial", "scanned": 10, "count": 1, "pools": [{"pool_id": "example"}]}
+
+    class AssessmentScopeError(ValueError):
+        pass
+
+    async def assess(addr, chain_hint=None, verbose=False, **options):
+        calls.append(("assess", addr, chain_hint, verbose, options))
+        if options and risk._canonical_chain(chain_hint) == "bsc":
+            raise AssessmentScopeError("Requested bsc; observed ethereum.")
+        return assessment
+
+    async def discover(*args, **options):
+        calls.append(("discover", args, options))
+        return discovery | ({"matched_count": 3} if options else {})
+
+    def invoke(path, *, method="GET", body=None):
+        class Request(FakeRequest):
+            async def text(self):
+                return json.dumps(body)
+        reply = asyncio.run(entry.Default().fetch(Request("https://offline.invalid"+path, method=method)))
+        return reply.status, json.loads(reply.body)
+
+    path = "/assess/" + ADDRESS
+    with (patch.object(risk, "assess", assess), patch.object(risk, "new_pools", discover),
+          patch.object(risk, "AssessmentScopeError", AssessmentScopeError, create=True),
+          patch.object(entry, "_record", lambda *args: None)):
+        for url, kwargs in (
+            (path + "?chain_hint=bsc&require_requested_network=true", {}),
+            ("/assess", {"method": "POST", "body": {"address": ADDRESS, "chain_hint": "bsc",
+                                                    "require_requested_network": True}}),
+        ):
+            status, body = invoke(url, **kwargs)
+            check("batch REST scope refusal retains no foreign top-level facts",
+                  status == 422 and body.get("error") == "assessment_scope_unconfirmed"
+                  and "risk_level" not in body and "risk_score" not in body)
+        for query, strict in (
+            ("chain_hint=eth&chain_hint=ethereum&chain=mainnet", False),
+            ("chain_hint=ethereum&require_requested_network=false", False),
+            ("chain_hint=ethereum&require_requested_network=true", True),
+        ):
+            status, body = invoke(path + "?" + query)
+            forwarded = {"require_requested_network": True} if strict else {}
+            check("batch REST preserves legitimate aliases and verified unknown facts",
+                  status == 200 and body == assessment and calls[-1][-1] == forwarded)
+        for query in ("chain_hint=bsc&chain_hint=ethereum", "chain_hint=base&chain=bsc",
+                      "require_requested_network=yes", "chain_hint=eth&require_requested_network=maybe"):
+            before = len(calls)
+            status, body = invoke(path + "?" + query)
+            check("batch REST refuses conflicting selectors and ill-formed opt-ins before engine work",
+                  status == 400 and body.get("error") == "invalid_request" and before == len(calls))
+        for extra in ({"address": {"secret": True}}, {"chain_hint": {"secret": True}},
+                      {"chain_hint": False}, {"require_requested_network": 1},
+                      {"chain_hint": "bscx", "require_requested_network": True},
+                      {"chain_hint": "base", "chain": "eth"}):
+            before = len(calls)
+            status, body = invoke("/assess", method="POST", body={"address": ADDRESS, **extra})
+            check("batch REST bad POST args are typed, private-safe 400s before engine work",
+                  status == 400 and body.get("error") == "invalid_request" and before == len(calls)
+                  and "secret" not in str(body) and "strip" not in str(body))
+        for url, options in (
+            ("/new-pools?chain=base&listing=trending",
+             {}),
+            ("/new-pools?chain=base&listing=trending&min_liquidity_usd=0&min_volume_24h_usd=15.25"
+             "&require_activity_both_windows=true",
+             {"min_liquidity_usd": 0, "min_volume_24h_usd": 15.25, "require_activity_both_windows": True}),
+        ):
+            status, result = invoke(url)
+            check("batch REST preserves discovery source coverage, matched rows and no-filter shape",
+                  status == 200 and result == discovery | ({"matched_count": 3} if options else {})
+                  and calls[-1] == ("discover", ("base", 10, "trending"), options))
+        for query in ("min_liquidity_usd=-1", "min_liquidity_usd=", "min_volume_24h_usd=inf",
+                      "require_activity_both_windows=perhaps", "min_volume_24h_usd=1&min_volume_24h_usd=2"):
+            before = len(calls)
+            status, result = invoke("/new-pools?" + query)
+            check("batch REST invalid discovery filters make no engine call",
+                  status == 400 and result.get("error") == "invalid_request" and before == len(calls))
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
