@@ -151,6 +151,33 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     }[selection.lookup] || '';
   }
 
+  function assessmentNetwork(value, requested) {
+    var reported = (value.evidence || {}).chain_searched;
+    // The engine uses canonical names. Pool metadata and a returned-chain echo
+    // cannot fill in a missing search scope or resolve contradictory metadata.
+    var names = /^(ethereum|bsc|base|arbitrum|optimism|polygon|avalanche|solana)$/;
+    var searched = typeof reported === 'string' && names.test(reported) ? reported : '';
+    var market = ((value.evidence || {}).best_pair || {}).chain;
+    // A named market can contradict the search scope, but cannot establish it.
+    var marketConflict = searched && typeof market === 'string' && names.test(market) && market !== searched;
+    var selection = value.network_selection;
+    var consistent = !Object.prototype.hasOwnProperty.call(value, 'network_selection') ||
+      (selection && typeof selection === 'object' && !Array.isArray(selection) &&
+       selection.requested_chain === requested && selection.returned_chain === searched &&
+       selection.status === (requested === searched ? 'matched' : 'different'));
+    consistent = consistent && !marketConflict;
+    // A failed requested-network lookup can still explain the gap. It does not
+    // identify the returned assessment's network or make its rating applicable.
+    var unresolved = (reported === undefined || reported === null || reported === '') &&
+      selection && typeof selection === 'object' && !Array.isArray(selection) &&
+      selection.requested_chain === requested && selection.status === 'unresolved' &&
+      !Object.prototype.hasOwnProperty.call(selection, 'returned_chain');
+    var actual = searched && (!requested || consistent) ? searched : '';
+    return {actual: actual, blocked: !!requested && actual !== requested,
+      reported: typeof reported === 'string' ? reported.trim() : '',
+      conflict: !!searched && !consistent, lookupAllowed: !requested || consistent || unresolved};
+  }
+
   function run() {
     var a = input.value.trim();
     if (!a) { return; }
@@ -183,17 +210,17 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       var v = res.structuredContent || JSON.parse(res.content[0].text);
       if (!v || typeof v !== 'object' || Array.isArray(v)) { throw Error('Invalid assessment reply'); }
       var selection = v.network_selection || {};
-      var searched = (v.evidence || {}).chain_searched;
-      searched = typeof searched === 'string' ? searched.trim() : '';
-      var actual = selection.returned_chain || searched;
-      var differentScope = chain && (selection.status === 'different' || (searched && chain !== searched));
+      var network = assessmentNetwork(v, chain);
+      var actual = chain ? network.actual : network.reported;
       var scope = '<div class="request-scope">Assessment network: ' +
-        esc(searched || 'Not reported') + ' (engine search scope)</div>';
-      if (differentScope) {
-        scope += '<div class="request-scope">Returned scope differs from your selection. ' +
+        esc(actual || (network.conflict ? 'Not confirmed (conflicting network metadata)' : 'Not reported')) +
+        ' (engine search scope)</div>';
+      if (network.blocked) {
+        scope += '<div class="request-scope">' + (actual ? 'Returned scope differs from your selection. ' :
+          'The response did not establish a consistent assessment network. ') +
           'This result does not establish an assessment on the selected network.</div>';
       }
-      var lookup = networkLookupText(selection);
+      var lookup = network.lookupAllowed ? networkLookupText(selection) : '';
       if (lookup) { scope += '<div class="request-scope">' + esc(lookup) + '</div>'; }
       var sigs = (v.signals || []).map(function (s) {
         return '<div class="sig"><span class="dot" style="background:' +
@@ -204,13 +231,23 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       var summary = v.risk_level === 'unknown' ? incompleteSummary(v, context) : context;
       var details = '<details class="assessment-details"><summary>Detailed report</summary><pre>' +
         esc(JSON.stringify(v, null, 2)) + '</pre></details>';
-      show(submitted + scope +
-        '<div class="vhead"><span class="vlevel" style="color:' +
+      var returned = '<div class="vhead"><span class="vlevel" style="color:' +
         (COLORS[v.risk_level] || 'var(--dim)') + '">' + esc(v.risk_level) + '</span>' +
-        '<span class="vmeta">' + (differentScope && actual ? 'Risk on ' + esc(actual) + ' · ' : '') +
+        '<span class="vmeta">' +
         (v.risk_level === 'unknown' ? '' : 'score ' + esc(v.risk_score) + '/100 · ') + 'confidence ' +
         esc(v.confidence) + '</span></div>' + summary + sigs +
-        (__HIDE_RECOMMENDATION__ ? '' : '<div class="rec">' + esc(v.recommendation) + '</div>') + details);
+        ((network.blocked ? !v.recommendation : __HIDE_RECOMMENDATION__) ? '' :
+          '<div class="rec">' + esc(v.recommendation) + '</div>') + details;
+      if (network.blocked) {
+        returned = '<div class="vhead"><span class="vlevel" style="color:var(--dim)">' +
+          'Not assessed on selected network</span></div>' +
+          '<p>Keep automated actions paused for ' + esc(chain) +
+          '. Check this address on the selected network before proceeding.</p>' +
+          '<details class="assessment-details returned-assessment"><summary>' +
+          (network.actual ? 'Returned assessment on ' + esc(network.actual) :
+            'Returned assessment (network unconfirmed)') + '</summary>' + returned + '</details>';
+      }
+      show(submitted + scope + returned);
     }).catch(function (e) {
       if (request !== latestRequest) { return; }
       btn.disabled = false;
