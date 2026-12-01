@@ -6034,8 +6034,22 @@ def _parse_new_pool_listing(data, net, kind):
     return parsed, refs, claims
 
 
-async def new_pools(chain="solana", limit=10, listing="mixed"):
+async def new_pools(chain="solana", limit=10, listing="mixed", *, min_liquidity_usd=None,
+                    min_volume_24h_usd=None, require_activity_both_windows=False):
     """Scan both discovery listings by default, or only the selected trending listing."""
+    for name, value in (("min_liquidity_usd", min_liquidity_usd),
+                        ("min_volume_24h_usd", min_volume_24h_usd)):
+        if value is not None:
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError("%s must be a finite nonnegative number" % name)
+    if type(require_activity_both_windows) is not bool:
+        raise ValueError("require_activity_both_windows must be a boolean")
+    filtered = (min_liquidity_usd is not None or min_volume_24h_usd is not None
+                or require_activity_both_windows)
     _begin_request()
     if not isinstance(listing, str) or listing not in ("mixed", "trending"):
         raise ValueError("Invalid listing: expected mixed or trending")
@@ -6050,6 +6064,7 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     limit = max(1, min(50, limit))
 
     merged, references, provider_claims = {}, {}, {}
+    filter_readings = {}
     reachable = False
     # Which of the two sources actually answered. `reachable` goes true if EITHER does,
     # so a run with trending down returned a smaller `scanned`, no error, and nothing to
@@ -6075,6 +6090,14 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
             continue  # neither provider supplied a usable listing
         sources_ok.append(kind)
         reachable = True
+        if filtered:
+            for item in data["data"]:
+                identity = item.get("id")
+                if identity in parsed and identity not in filter_readings:
+                    attributes = item.get("attributes") or {}
+                    filter_readings[identity] = (
+                        _market_number(attributes.get("reserve_in_usd")),
+                        _market_number((attributes.get("volume_usd") or {}).get("h24")))
         accepted = provider_claims.setdefault(provider, {})
         for identity, values in claims.items():
             accepted.setdefault(identity, set()).update(values)
@@ -6103,7 +6126,18 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     # handed believed it had seen twenty pools. A silent cap reads as full coverage.
     # count now describes the array beside it, and scanned says what there was before
     # the cap, so neither number can stand in for the other.
-    shown = list(merged.items())[:limit]
+    matched = list(merged.items())
+    if filtered:
+        def matches(item):
+            identity, row = item
+            depth, volume = filter_readings[identity]
+            activity = row.get("trade_activity") or {}
+            return ((min_liquidity_usd is None or depth is not None and depth >= min_liquidity_usd)
+                    and (min_volume_24h_usd is None or volume is not None and volume >= min_volume_24h_usd)
+                    and (not require_activity_both_windows or
+                         activity.get("trades_last_1h", 0) > 0 and activity.get("trades_prior_5h", 0) > 0))
+        matched = [item for item in matched if matches(item)]
+    shown = matched[:limit]
     assessment_chain = _GT_TO_CHAIN.get(net, net)
     if assessment_chain in _KNOWN_CHAINS:
         for pid, row in shown:
@@ -6133,4 +6167,6 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
                        "sources_failed": sources_failed, "pools": [row for _, row in shown]}
     if listing == "trending":
         result["listing"] = "trending"
+    if filtered:
+        result["matched_count"] = len(matched)
     return _disclosed(result)
