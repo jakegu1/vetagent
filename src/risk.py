@@ -572,7 +572,9 @@ def validate_address(address):
     Never Solana: base58 is case-significant and lowercasing one would be a different
     address, or no address at all.
     """
-    address = (address or "").strip().split("?")[0]
+    if not isinstance(address, str):
+        raise ValueError("Invalid token address: expected a string")
+    address = address.strip().split("?")[0]
     if not address or (not _looks_evm(address) and not _looks_solana(address)):
         raise ValueError(
             "Invalid token address: %r (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)" % address)
@@ -4938,9 +4940,60 @@ def _reported_max_sell(response, address, chain, pool_link, scope_reason):
             "unit": "token_smallest_unit", "pool_link": pool_link}
 
 
-async def assess(address, chain_hint=None, verbose=False):
+class AssessmentScopeError(ValueError):
+    """Valid assessment input, but the requested network was not established."""
+
+    def __init__(self, requested_chain, observed_chain, reason):
+        self.requested_chain = requested_chain
+        self.observed_chain = observed_chain
+        self.reason = reason
+        observed = "observed %s" % observed_chain if observed_chain else "market network unconfirmed"
+        super().__init__("Requested network %s was not assessed: %s (%s). "
+                         "Use soft mode to inspect the returned scope."
+                         % (requested_chain, observed, reason))
+
+
+def _require_assessment_network(result, requested, markets, source, address):
+    """A caller preference or an echoed hint cannot supply missing market evidence."""
+    evidence = result.get("evidence") or {}
+    pair = evidence.get("best_pair") or {}
+    selected_chain = _canonical_chain(pair.get("chain")) if isinstance(pair.get("chain"), str) else ""
+    independent = set()
+    for row in markets:
+        chain = _canonical_chain(row.get("chainId"))
+        if (chain in _KNOWN_CHAINS and source in ("dexscreener", "coingecko", "geckoterminal")
+                and _pair_has_token(row, address)
+                and (chain == selected_chain or _market_pool_identity(row)
+                     or _liquidity_market_id(row, source, address))):
+            independent.add(chain)
+    observed = next(iter(independent)) if len(independent) == 1 else None
+    conflict = len(independent) > 1
+    for declaration in (evidence.get("chain_searched"), pair.get("chain")):
+        if declaration not in (None, ""):
+            declared = _canonical_chain(declaration) if isinstance(declaration, str) else None
+            conflict |= declared not in _KNOWN_CHAINS or bool(observed and declared != observed)
+    if "network_selection" in result:
+        selection = result["network_selection"]
+        expected_status = "matched" if observed == requested else "different" if observed else "unresolved"
+        conflict |= (not isinstance(selection, dict) or
+                     selection.get("requested_chain") != requested or
+                     selection.get("status") != expected_status or
+                     selection.get("returned_chain") != observed)
+    if conflict or observed != requested:
+        reason = "conflicting_network" if conflict else "different_network" if observed else "unconfirmed_network"
+        raise AssessmentScopeError(requested, observed, reason)
+
+
+async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False):
     """The core call: a token's risk profile. Fail closed, address validated up front."""
     address = validate_address(address)
+    if chain_hint is not None and not isinstance(chain_hint, str):
+        raise ValueError("chain_hint must be a network name")
+    if type(require_requested_network) is not bool:
+        raise ValueError("require_requested_network must be a boolean")
+    strict_chain = _canonical_chain(chain_hint)
+    if require_requested_network and strict_chain not in _KNOWN_CHAINS:
+        raise ValueError("require_requested_network needs a supported explicit chain_hint")
     _begin_request()            # per-request; drained into evidence at the end
     signals, evidence, data_gaps = [], {}, []
     pool_id = None
@@ -5285,6 +5338,10 @@ async def assess(address, chain_hint=None, verbose=False):
         if _STALE_CAPS_CONFIDENCE and result.get("confidence") == "high":
             result["confidence"] = "medium"
             result["evidence"]["confidence"] = "medium"   # the verbose copy must agree
+    if require_requested_network:
+        _require_assessment_network(result, strict_chain,
+                                    [displayed_market] if displayed_market is not None else scope,
+                                    source, address)
     if not verbose:
         # Slim by default: an agent has no use for raw fields like reserves, txHash
         # or taxDistribution.
