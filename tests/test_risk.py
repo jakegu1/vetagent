@@ -8092,6 +8092,37 @@ def test_batch_missing_market_has_only_qualified_explicit_alternatives():
               "market_alternatives" not in answer, str((condition, answer)))
 
 
+def test_batch_market_chain_confirmation_is_not_a_pool_pin():
+    print("\n[BATCH-1] independent selected-market chain does not require a recheckable pool ID")
+    pair = _batch_market()
+    pair.pop("pairAddress")
+    async def fetch(url, *args, **kwargs):
+        return {"pairs": [pair]} if "dexscreener" in url else risk.NO_DATA if "honeypot" in url else None
+    with patch.object(risk, "_fetch_json", fetch):
+        ordinary = run(risk.assess(WETH, "ethereum"))
+        try:
+            strict = run(risk.assess(WETH, "ethereum", require_requested_network=True))
+        except risk.AssessmentScopeError as error:
+            check("BATCH verified selected best_pair.chain is sufficient independent chain evidence", False, str(error))
+        else:
+            check("BATCH verified selected best_pair.chain is sufficient independent chain evidence",
+                  strict["evidence"]["best_pair"]["chain"] == "ethereum"
+                  and strict["signals"] == ordinary["signals"] and strict["risk_score"] == ordinary["risk_score"])
+
+
+def test_batch_incomplete_original_market_listing_never_suggests_alternatives():
+    print("\n[BATCH-9] a filtered malformed source row is uncertain coverage, not a market absence")
+    pair = _batch_market()
+    ref = {"source": "dexscreener", "chain": "ethereum", "pool_id": "0x" + "cd" * 20}
+    malformed = {"chainId": "ethereum", "pairAddress": ref["pool_id"], "baseToken": "unusable"}
+    async def fetch(url, *args, **kwargs):
+        return {"pairs": [pair, malformed]}
+    with patch.object(risk, "_fetch_json", fetch):
+        answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref, include_other_markets=True))
+    check("BATCH dropped original source rows cannot establish requested-market absence",
+          "market_alternatives" not in answer and answer["market_selection"]["reason"] == "source_unavailable", str(answer))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
