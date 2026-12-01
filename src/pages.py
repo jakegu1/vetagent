@@ -848,9 +848,11 @@ _DISCOVERY_SCRIPT = r"""
     var same = identified && equalID(ref.chain, detail.reported_pool, ref.pool_id);
     var relation = identified ? (same ? 'Same pool' : 'Different pool') + ' · ' + esc(detail.reported_pool) : 'Unconfirmed';
     var gaps = Array.isArray(evidence.data_gaps) ? evidence.data_gaps : [];
+    var corroboration = gaps.filter(gap => gap && gap.dimension === 'sellability' && gap.source === 'geckoterminal');
     var complete = identified && hp.simulation_success === true && !hp.simulation_error &&
       (!('data_gaps' in evidence) || Array.isArray(evidence.data_gaps)) &&
-      !gaps.some(gap => gap && gap.dimension === 'sellability');
+      !gaps.some(gap => !gap || typeof gap.dimension !== 'string' ||
+        (gap.dimension === 'sellability' && gap.source !== 'geckoterminal'));
     var html = '<p>Token risk: ' + esc(value.risk_level) + '.' +
       (value.checked_at ? ' Assessment checked: ' + esc(value.checked_at) + '.' : '') +
       '<br>Simulator scope for the listed pool: ' + relation +
@@ -869,6 +871,13 @@ _DISCOVERY_SCRIPT = r"""
         'The simulator cannot establish a sell result for this network or pool ID.') + '</p>';
     }
     if (evidence.served_stale || value.served_stale) { html += '<p>The assessment includes cached fallback data.</p>'; }
+    corroboration.forEach(gap => {
+      html += '<p>Market corroboration from GeckoTerminal is incomplete. ' +
+        esc(gap.reason || 'Its market observation was unavailable.') + '</p>';
+    });
+    if (value.risk_level === 'unknown' && !Array.isArray(evidence.data_gaps)) {
+      html += '<p>Missing-check details were not supplied.</p>';
+    }
     if (value.risk_level === 'unknown') { html += '<p>Keep automated actions paused while critical checks are unverified.</p>'; }
     if (value.recommendation) { html += '<p><strong>Engine recommendation for its assessed market</strong><br>' +
       esc(value.recommendation) + '</p>'; }
