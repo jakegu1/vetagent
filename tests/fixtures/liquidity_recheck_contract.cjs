@@ -289,7 +289,7 @@ const cases = {
     second.resolve(missing); await tick();
     assert.match(b.text(), /Could not confirm the requested market/);
     assert.ok(b.text().includes(pool));
-    assert.equal(b.saved.get(key), saved);
+    assert.deepEqual(JSON.parse(b.saved.get(key)).observations, JSON.parse(saved));
     const third = b.click(false);
     assert.deepEqual(third.body.params.arguments.market_ref, ref);
     third.resolve(missing); await tick();
@@ -318,7 +318,7 @@ const cases = {
     recheck.resolve(unpriced); await tick();
     assert.match(b.text(), /provider reported.*reserve.*independent/i);
     assert.doesNotMatch(b.text(), /32,?124|Estimated change:/);
-    assert.equal(b.saved.get(key), saved);
+    assert.deepEqual(JSON.parse(b.saved.get(key)).observations, JSON.parse(saved));
     delete result.unpriced_reason;
     result.note = 'No usable USD liquidity estimate for the requested market.';
     b.click(false).resolve(unpriced); await tick();
