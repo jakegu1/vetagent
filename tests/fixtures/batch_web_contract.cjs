@@ -302,6 +302,37 @@ const cases = {
     await tick();
     assert.match(b.result('discovery-result'), /Listing failed/);
   },
+  async 'discovery labels late results with the submitted filters and preserves per-pool activity windows'() {
+    const b = boot('discovery');
+    b.nodes['discovery-chain'].value = 'base';
+    b.nodes['discovery-listing'].value = 'trending';
+    b.nodes['discovery-limit'].value = '2';
+    b.nodes['discovery-min-liquidity'].value = '13.5';
+    b.nodes['discovery-active'].checked = true;
+    b.nodes['discovery-form'].fire('submit');
+    b.nodes['discovery-chain'].value = 'solana';
+    b.nodes['discovery-chain'].fire('change');
+    b.nodes['discovery-min-liquidity'].value = '21';
+    b.nodes['discovery-min-liquidity'].fire('input');
+    b.nodes['discovery-active'].checked = false;
+    b.nodes['discovery-active'].fire('change');
+    assert.equal(b.requests.length, 1);
+    b.requests[0].reply({status: 'ok', chain: 'base', scanned: 3, count: 2, matched_count: 2,
+      sources_ok: ['trending'], sources_failed: [],
+      pools: [{name: 'First venue', pool_id: pool, token_address: address,
+        trade_activity: {trades_last_1h: 2, trades_prior_5h: 6}},
+      {name: 'Second venue', pool_id: alternate, token_address: other,
+        trade_activity: {trades_last_1h: 0}}]});
+    await tick();
+    const result = b.result('discovery-result');
+    assert.match(result, /Pools on base/);
+    assert.match(result, /trending/);
+    assert.match(result, /13\.5/);
+    assert.match(result, /both.*windows/i);
+    assert.match(result, /First venue[\s\S]*Last 1 hour: 2[\s\S]*Prior 5 hours: 6/);
+    assert.match(result, /Second venue[\s\S]*Last 1 hour: 0[\s\S]*Prior 5 hours: Unreported/);
+    assert.doesNotMatch(result, /Pools on solana|Minimum liquidity[^<]*21/);
+  },
   async 'published example refuses wrong asset and contradictory chain while allowing valid identities'() {
     const template = pages.discovery.match(/<code class="language-python">([\s\S]*?)<\/code>/)[1].replace(
       /&(?:lt|gt|amp|quot|#x27);/g, key =>
