@@ -401,7 +401,7 @@ def test_online_checker_replays_the_four_levels_and_scopes_its_recommendation():
         {"html": response.body, "surface": "honeypot-check", "recorded": recorded}),
         capture_output=True, text=True)
     check("online checker renders the actual API levels, network scope and next step",
-          result.returncode == 0, result.stderr)
+          result.returncode == 0, result.stdout + result.stderr)
 
 
 def test_landing_trial_runs_the_served_script_with_request_scope():
