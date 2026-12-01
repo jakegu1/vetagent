@@ -388,4 +388,3 @@ const cases = {
   }
   if (failures) process.exitCode = 1;
 })();
-
