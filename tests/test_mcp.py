@@ -5939,6 +5939,27 @@ def test_batch_policy_binds_real_response_target():
               ["continue_evaluation", "abstain", "abstain", "continue_evaluation", "abstain", "abstain"])
 
 
+
+def test_batch_liquidity_schema_bounds_market_alternatives():
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "get_token_liquidity")
+    output = tool["outputSchema"]
+    fields = output["properties"]
+    alternatives = fields.get("market_alternatives", {})
+    row_list = alternatives.get("properties", {}).get("markets", {})
+    alternate = row_list.get("items", {})
+    comparison = fields["market_comparison"]["properties"]["markets"]["items"]
+    check("batch alternatives are optional, separate and bounded to two other markets",
+          "market_alternatives" not in output["required"]
+          and set(alternatives.get("required", [])) ==
+          {"status", "chain", "source", "eligible_markets", "shown_markets", "markets"}
+          and row_list.get("maxItems") == 2 and "minItems" not in row_list
+          and alternate.get("properties", {}).get("role") == {"const": "other"})
+    check("batch alternatives reuse full market row evidence and matched-unpriced trade fields",
+          alternate.get("oneOf") == comparison["oneOf"]
+          and set(alternate.get("properties", ())) == set(comparison["properties"])
+          and {"trade_activity", "target_token_trades"} <= set(fields))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
