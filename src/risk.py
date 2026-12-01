@@ -4528,6 +4528,8 @@ def _dex_market_rows(rows, address=None, chain=None):
     if not isinstance(rows, list):
         return None
     usable = [pair for pair in rows if _dex_market_pair_usable(pair, address, chain)]
+    if len(usable) != len(rows) and (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+        reads["incomplete_chain_listing"] = True
     return usable if usable or not rows else None
 
 
@@ -4585,6 +4587,8 @@ def _fallback_market_rows(rows, address, network):
                if (pool := _validated_chain_pool_id(value, network))):
             pair.evm_identity = False
             pair.pool_identity = None
+    if len(usable) != len(rows) and reads is not None:
+        reads["incomplete_chain_listing"] = True
     return usable if usable or not rows else None
 
 
@@ -5512,6 +5516,34 @@ def _market_comparison(current, pairs, source, target, reads, conflicts):
             "markets": markets}
 
 
+def _market_alternatives(ref, pairs, source, target, reads):
+    """Other qualified markets from this complete exact-source lookup, never a fallback."""
+    if (pairs is None or source != ref["source"] or _stale_hits()
+            or reads.get("incomplete_chain_listing")):
+        return None
+    chain = ref["chain"]
+    scoped = [row for row in pairs if _canonical_chain(row.get("chainId")) == chain
+              and _pair_has_token(row, target)]
+    if source == "dexscreener" and _dex_identity_conflicts(
+            [*pairs, *(row for row, _, _ in reads["rows"].values())], chain, check_zero=True):
+        return None
+    eligible = {}
+    for row in _market_candidates(scoped, chain, target):
+        depth = _pair_liquidity(row)
+        market = _compared_market(row, source, chain, target, reads, depth, "other")
+        if market is None:
+            continue
+        identity = market.get("pool_id") or market["market_id"]
+        key = identity if chain == "solana" else identity.lower()
+        eligible.setdefault(key, (depth, market))
+    if not eligible:
+        return None
+    shown = sorted(eligible, key=lambda key: (-eligible[key][0], key))[:2]
+    return {"status": "available", "chain": chain, "source": source,
+            "eligible_markets": len(eligible), "shown_markets": len(shown),
+            "markets": [eligible[key][1] for key in shown]}
+
+
 def _validate_market_ref(ref, address, chain_hint):
     if (type(ref) is not dict or set(ref) - {"chain", "source", "pool_id", "market_id", "dex"}
             or ("pool_id" in ref) == ("market_id" in ref)):
@@ -5829,6 +5861,10 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
             else:
                 result["market_comparison"] = _market_comparison(
                     market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
+                if (market_selection or {}).get("reason") == "market_not_observed":
+                    alternatives = _market_alternatives(market_ref, pairs, source, address, reads)
+                    if alternatives is not None:
+                        result["market_alternatives"] = alternatives
         return result
 
     if market_ref is not None:
