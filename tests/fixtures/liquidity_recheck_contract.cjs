@@ -10,6 +10,7 @@ const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const plain = value => JSON.parse(JSON.stringify(value));
 const key = 'vetagent.liquidity.v1';
+const pinKey = 'vetagent.liquidity.pin.v1';
 const balanceOption = 'include-known-address-balances';
 
 function boot(saved = new Map(), broken = false) {
@@ -26,8 +27,8 @@ function boot(saved = new Map(), broken = false) {
   if (chosen && nodes.chain) nodes.chain.value = chosen[1];
   const forbidden = () => { throw Error('unexpected browser side effect'); };
   const storage = {getItem(k) { if (broken) throw Error('blocked'); return saved.get(k) || null; },
-    setItem(k, v) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.set(k, v); },
-    removeItem(k) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.delete(k); }};
+    setItem(k, v) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.set(k, v); },
+    removeItem(k) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.delete(k); }};
   const sandbox = {document: {getElementById: id => nodes[id], querySelectorAll: () => []},
     localStorage: storage, sessionStorage: {getItem: forbidden, setItem: forbidden},
     console: {log: forbidden, warn: forbidden, error: forbidden},
@@ -289,7 +290,7 @@ const cases = {
     second.resolve(missing); await tick();
     assert.match(b.text(), /Could not confirm the requested market/);
     assert.ok(b.text().includes(pool));
-    assert.deepEqual(JSON.parse(b.saved.get(key)).observations, JSON.parse(saved));
+    assert.equal(b.saved.get(key), saved);
     const third = b.click(false);
     assert.deepEqual(third.body.params.arguments.market_ref, ref);
     third.resolve(missing); await tick();
@@ -318,7 +319,7 @@ const cases = {
     recheck.resolve(unpriced); await tick();
     assert.match(b.text(), /provider reported.*reserve.*independent/i);
     assert.doesNotMatch(b.text(), /32,?124|Estimated change:/);
-    assert.deepEqual(JSON.parse(b.saved.get(key)).observations, JSON.parse(saved));
+    assert.equal(b.saved.get(key), saved);
     delete result.unpriced_reason;
     result.note = 'No usable USD liquidity estimate for the requested market.';
     b.click(false).resolve(unpriced); await tick();

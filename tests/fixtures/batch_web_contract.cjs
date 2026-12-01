@@ -199,7 +199,11 @@ const cases = {
       source: ref.source, eligible_other_markets: 0, shown_other_markets: 0,
       markets: [{role: 'current', pool_id: pool, dex: ref.dex}]}});
     await tick();
+    const originalHistory = b.stored.get(historyKey);
     b.choose('button[data-market-index]', {marketIndex: '0'});
+    assert.equal(b.stored.get(historyKey), originalHistory,
+      'pinning must leave the observation bytes readable by cached releases');
+    assert.ok(Array.isArray(JSON.parse(b.stored.get(historyKey))));
     const reopened = boot('home', b.stored);
     assert.equal(reopened.requests.length, 0);
     assert.match(reopened.result('liquidity-result'), /automatic market/i);
@@ -211,7 +215,7 @@ const cases = {
     assert.equal('market_ref' in auto.requests[0].request.params.arguments, false);
     assert.deepEqual(auto.requests[0].request.params.arguments.comparison_context, [observation]);
     auto.nodes['liquidity-clear'].fire('click');
-    assert.equal(b.stored.has(historyKey), false);
+    assert.equal(b.stored.size, 0, 'clearing must also drop the pin');
   },
   async 'risk and liquidity distinguish HTTP errors, trusted retry, MCP errors and recovery'() {
     for (const [surface, action, id] of [
