@@ -869,8 +869,9 @@ _DISCOVERY_SCRIPT = r"""
       var tax = hp.sell_tax;
       var validTax = (typeof tax === 'number' || (typeof tax === 'string' &&
         /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(tax))) && Number.isFinite(Number(tax)) && Number(tax) >= 0;
-      html += validTax ? '<p>Provider-reported sell tax in the simulated pool: ' + esc(tax) + '%.</p>' :
-        '<p>Sell tax was not reported. A completed sell leg is unverified.</p>';
+      html += validTax ? '<p>Honeypot.is (available here on Ethereum, Base and BSC only) reported sell tax in the simulated pool: ' +
+        esc(tax) + '%.</p>' : '<p>Honeypot.is (available here on Ethereum, Base and BSC only) did not report a sell tax for this simulation. ' +
+        'A completed sell leg is unverified.</p>';
       if (!same) { html += '<p>The listed pool has no confirmed sell result from this simulation.</p>'; }
     } else if (!supported) {
       html += '<p>' + (ref.chain === 'solana' ? 'No sell simulation runs on Solana.' :
@@ -895,7 +896,8 @@ _DISCOVERY_SCRIPT = r"""
     }
     if (Number.isSafeInteger(sample.holders) && sample.holders > 0 && Number.isSafeInteger(sample.failed) &&
         sample.failed >= 0 && sample.failed <= sample.holders) {
-      html += '<p>Separate holder sample: failed sell tests for ' + count(sample.failed) + ' of ' +
+      html += '<p>Separate Honeypot.is holder sample (available here on Ethereum, Base and BSC only): failed sell tests for ' +
+        count(sample.failed) + ' of ' +
         count(sample.holders) + ' holders.' + (Number.isSafeInteger(sample.siphoned) && sample.siphoned > 0 ?
         ' Provider flagged possible unauthorized transfers for ' + count(sample.siphoned) + ' holders.' : '') + '</p>';
     }
