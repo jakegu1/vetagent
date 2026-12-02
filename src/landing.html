@@ -119,6 +119,7 @@
  #verdict,#liquidity-result{display:none;border:1px solid var(--line);border-radius:8px;
    background:var(--panel-2);padding:16px;margin-top:6px}
  #verdict.show,#liquidity-result.show{display:block}
+ #verdict:empty,#liquidity-result:empty{display:none}
  .liquidity-history{color:var(--dim);font-size:13px;margin:12px 0;max-width:72ch}
  .known-address-balances code{overflow-wrap:anywhere}
  .liquidity-history button{background:none;border:0;color:var(--accent);padding:4px 0;
@@ -168,9 +169,10 @@
 <div class="panel">
   <h2>Try it</h2>
   <p style="color:var(--dim);font-size:14px;margin-bottom:14px">
-    Live call against the same public endpoint your agent would use. No key, no signup.</p>
+    Enter a token address to assess risk, or paste a DEX Screener pool link to check that pool’s liquidity and trades.
+    <a href="/tools/find-new-hot-pools">Find pools</a> if you do not have an address.</p>
   <div class="demo-row">
-    <input id="addr" aria-label="Token address" placeholder="0x… or a Solana address" spellcheck="false"
+    <input id="addr" aria-label="Token address or DEX Screener pool link" placeholder="Token address or DEX Screener pool link" spellcheck="false"
            value="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2">
     <div class="network-field">
       <label for="chain">Network</label>
@@ -404,10 +406,43 @@
   var networkChosen = false, presetAddress = input.value;
 
   function setPreset(address, chain) {
-    clearKnownAddressBalances();
-    clearMarketSelection();
     input.value = address; network.value = chain;
     presetAddress = address; networkChosen = false;
+    updateFormInput();
+  }
+
+  function looksLikeLink(address) {
+    return /^(?:[a-z][a-z\d+.-]*:\/\/|(?:www\.)?dexscreener\.com(?:\/|$))/i.test(address);
+  }
+
+  function canonicalPoolID(chain, pool) {
+    return typeof pool === 'string' && (chain === 'solana' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool) :
+      /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(pool));
+  }
+
+  function parsePoolLink(address) {
+    var parts = /^https:\/\/(?:www\.)?dexscreener\.com\/(ethereum|base|bsc|polygon|arbitrum|optimism|avalanche|solana)\/([a-z\d]+)\/?(?:[?#][^\s]*)?$/i.exec(address);
+    if (!parts) { return null; }
+    var chain = parts[1].toLowerCase(), pool = parts[2];
+    var valid = canonicalPoolID(chain, pool) || (chain === 'solana' && /^[a-z1-9]{32,44}$/.test(pool));
+    return valid ? {chain: chain, pool: pool, url: 'https://dexscreener.com/' + chain + '/' + pool} : null;
+  }
+
+  function updateFormInput() {
+    var linked = looksLikeLink(input.value.trim());
+    btn.hidden = linked;
+    liquidityButton.textContent = linked ? 'Check linked pool' : 'Recheck liquidity';
+    if (!invalidateAssessmentInput()) { return; }
+    invalidateLiquidity();
+    knownAddressActive = false;
+    if (activeMarket) {
+      activeMarket = null;
+      saveMarketPin();
+    }
+  }
+
+  function submitInput() {
+    if (looksLikeLink(input.value.trim())) { recheckLiquidity(); } else { run(); }
   }
 
   function selectedNetwork() {
@@ -421,15 +456,10 @@
     return network.value;
   }
 
-  input.addEventListener('input', function () {
-    selectedNetwork();
-    clearKnownAddressBalances();
-    clearMarketSelection();
-  });
+  input.addEventListener('input', updateFormInput);
   network.addEventListener('change', function () {
     networkChosen = true; presetAddress = null;
-    clearKnownAddressBalances();
-    clearMarketSelection();
+    updateFormInput();
   });
   // Native same-value confirmation has detail=0; the pointer's opening click has detail=1.
   // Confirmation does not emit change. Tab focus and Escape do not confirm a choice.
@@ -442,9 +472,9 @@
       setPreset(b.dataset.a, b.dataset.c || ''); run();
     });
   });
-  btn.addEventListener('click', run);
+  btn.addEventListener('click', submitInput);
   input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); run(); }
+    if (e.key === 'Enter') { e.preventDefault(); submitInput(); }
   });
 
 /* ASSESSMENT_UI */
@@ -454,10 +484,12 @@
   var knownAddressOption = document.getElementById('include-known-address-balances');
   var liquidityRequest = 0;
   var knownAddressActive = false;
-  var activeMarket = null, marketChoices = [];
+  var activeMarket = null, marketChoices = [], coinGeckoRetry = null;
   var historyKey = 'vetagent.liquidity.v1';
+  var pinKey = 'vetagent.liquidity.pin.v1';
   var firstAddress = input.value, firstNetwork = network.value;
   var observations = [], historyLoaded = false, storageNotice = '';
+  var restoredPin = null;
   var observationFields = ['status', 'address', 'best_pair_chain', 'source', 'checked_at', 'liquidity_usd'];
 
   function clearKnownAddressBalances() {
@@ -567,18 +599,30 @@
   function loadObservations() {
     if (historyLoaded) { return; }
     historyLoaded = true;
+    var hasHistory = false;
     try {
       var raw = window.localStorage.getItem(historyKey);
-      if (!raw) { return; }
-      var parsed = raw.length <= 8192 ? JSON.parse(raw) : null;
-      if (!validContext(parsed)) { throw Error('invalid history'); }
-      observations = parsed;
+      if (raw) {
+        var rows = raw.length <= 8192 ? JSON.parse(raw) : null;
+        if (!Array.isArray(rows) || !validContext(rows.map(wireObservation))) { throw Error('invalid history'); }
+        observations = rows;
+        hasHistory = true;
+      }
     } catch (e) {
       observations = [];
       storageNotice = 'Saved liquidity history was invalid and has been reset.';
       try { window.localStorage.removeItem(historyKey); }
       catch (ignored) { storageNotice = 'Browser storage is unavailable; comparisons last until this page closes.'; }
     }
+    // Keep the original array readable by older cached pages on the same origin.
+    // A pin without history may have outlived a clear operation in one of those pages.
+    try {
+      var savedPin = window.localStorage.getItem(pinKey);
+      if (!savedPin) { return; }
+      var pin = hasHistory && savedPin.length <= 1024 ? JSON.parse(savedPin) : null;
+      if (pin && validMarketRef(pin.ref, pin.address)) { restoredPin = pin; }
+      else { saveMarketPin(); }
+    } catch (e) { saveMarketPin(); }
   }
 
   function showLiquidity(html) {
@@ -586,18 +630,115 @@
     liquidityOutput.classList.add('show');
   }
 
-  function clearMarketSelection() {
-    if (!activeMarket && !marketChoices.length) { return; }
-    activeMarket = null;
+  function invalidateLiquidity() {
     marketChoices = [];
+    coinGeckoRetry = null;
     ++liquidityRequest;
     liquidityButton.disabled = false;
     liquidityOutput.innerHTML = '';
   }
 
+  function saveObservations() {
+    try { window.localStorage.setItem(historyKey, JSON.stringify(observations)); }
+    catch (e) { storageNotice = 'Browser storage is unavailable; comparisons last until this page closes.'; }
+  }
+
+  function saveMarketPin() {
+    try {
+      if (activeMarket) {
+        window.localStorage.setItem(pinKey, JSON.stringify({address: input.value.trim(), ref: activeMarket}));
+      } else { window.localStorage.removeItem(pinKey); }
+    } catch (e) {
+      storageNotice = storageNotice || 'Browser storage is unavailable; market selection lasts until this page closes.';
+    }
+  }
+
   function sameAddress(row, address) {
     return row.best_pair_chain === 'solana' ? row.address === address :
       /^0x[0-9a-fA-F]{40}$/.test(address) && row.address.toLowerCase() === address.toLowerCase();
+  }
+
+  function samePoolID(chain, a, b) {
+    return typeof a === 'string' && typeof b === 'string' &&
+      (chain === 'solana' ? a === b : a.toLowerCase() === b.toLowerCase());
+  }
+
+  function validMarketRef(ref, address) {
+    if (!ref || typeof address !== 'string' ||
+        ['ethereum', 'bsc', 'base', 'arbitrum', 'optimism', 'polygon', 'avalanche', 'solana'].indexOf(ref.chain) < 0 ||
+        ['dexscreener', 'coingecko', 'geckoterminal'].indexOf(ref.source) < 0 ||
+        (ref.chain === 'solana' ? !canonicalPoolID('solana', address) : !/^0x[0-9a-fA-F]{40}$/.test(address)) ||
+        ('dex' in ref && (typeof ref.dex !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(ref.dex)))) { return false; }
+    if (ref.market_id) {
+      return !('pool_id' in ref) && validLiquidityIdentity({address: address, best_pair_chain: ref.chain,
+        source: ref.source, best_pair_dex: ref.dex || 'curve', best_pair_market_id: ref.market_id});
+    }
+    return !('market_id' in ref) && canonicalPoolID(ref.chain, ref.pool_id);
+  }
+
+  function sameMarketRef(expected, actual) {
+    return !!actual && actual.chain === expected.chain && actual.source === expected.source &&
+      (!expected.dex || expected.dex === actual.dex) &&
+      (expected.market_id ? !actual.pool_id && samePoolID(expected.chain, expected.market_id, actual.market_id) :
+        !actual.market_id && samePoolID(expected.chain, expected.pool_id, actual.pool_id));
+  }
+
+  function matchesExplicitMarket(value, ref, address) {
+    var market = value.market_selection || {}, network = value.network_selection;
+    return market.status === 'matched' && sameMarketRef(ref, market.requested) &&
+      validLiquidityIdentity(value) && typeof value.address === 'string' && sameAddress(value, address) &&
+      value.best_pair_chain === ref.chain && value.source === ref.source &&
+      (!network || (network.status === 'matched' && network.returned_chain === ref.chain &&
+        network.requested_chain === ref.chain)) &&
+      (!ref.dex || !value.best_pair_dex || ref.dex === value.best_pair_dex) &&
+      (ref.market_id ? samePoolID(ref.chain, ref.market_id, value.best_pair_market_id) :
+        samePoolID(ref.chain, ref.pool_id, value.best_pair_address));
+  }
+
+  function linkedObservation(row, link) {
+    return row.source === 'dexscreener' && row.best_pair_chain === link.chain && !!row.pool_link_id &&
+      (samePoolID(link.chain, row.pool_link_id, link.pool) || samePoolID(link.chain, row.best_pair_address, link.pool));
+  }
+
+  function sameLinkedTarget(row, other) {
+    return samePoolID(row.best_pair_chain, row.best_pair_address, other.best_pair_address) &&
+      sameAddress(row, other.address);
+  }
+
+  function poolSpellingMatches(chain, spelling, canonical) {
+    // DEX Screener can publish a lower-case Solana slug for a mixed-case pool ID.
+    return canonicalPoolID(chain, canonical) && (samePoolID(chain, spelling, canonical) ||
+      (chain === 'solana' && canonical.toLowerCase() === spelling));
+  }
+
+  function wireObservation(row) {
+    if (!row || typeof row.pool_link_id !== 'string' || row.pool_link_id.length > 66 ||
+        row.source !== 'dexscreener' || !poolSpellingMatches(row.best_pair_chain, row.pool_link_id, row.best_pair_address)) {
+      return row;
+    }
+    var copy = Object.assign({}, row);
+    delete copy.pool_link_id;
+    return copy;
+  }
+
+  function verifiedLink(value, link) {
+    var sides = value.pool_link_context || {}, requested = (value.market_selection || {}).requested || {};
+    var pool = value.best_pair_address, chain = link.chain;
+    return (value.market_selection || {}).status === 'matched' && value.source === 'dexscreener' &&
+      value.best_pair_chain === chain && requested.chain === chain && requested.source === value.source &&
+      samePoolID(chain, requested.pool_id, pool) && poolSpellingMatches(chain, link.pool, pool) &&
+      ((value.network_selection || {}).returned_chain || chain) === chain &&
+      sides.target_side === 'base' && typeof sides.base_address === 'string' &&
+      typeof sides.quote_address === 'string' && !!sides.quote_address && sameAddress(value, sides.base_address) &&
+      !samePoolID(chain, sides.base_address, sides.quote_address);
+  }
+
+  function poolSides(sides) {
+    function side(label, address, symbol) {
+      return '<br>' + label + ': ' + (symbol ? esc(symbol) + ' ' : '') + '<code>' + esc(address) + '</code>';
+    }
+    return side('Base token', sides.base_address, sides.base_symbol) +
+      side('Quote token', sides.quote_address, sides.quote_symbol);
   }
 
   function mergeObservations(incoming) {
@@ -612,7 +753,11 @@
         solana ? venue : venue.toLowerCase(), row.source, dex]);
       var market = byMarket[key] || (byMarket[key] = {});
       var kind = row.status === 'unpriced' ? 'unpriced' : 'priced';
-      if (!market[kind] || byReplyTime(row, market[kind]) > 0) { market[kind] = row; }
+      var previous = market[kind];
+      var fresh = !previous || byReplyTime(row, previous) > 0 ? row : previous;
+      var spelling = row.pool_link_id || (previous && previous.pool_link_id);
+      if (solana && previous && previous.pool_link_id === venue.toLowerCase()) { spelling = previous.pool_link_id; }
+      market[kind] = spelling ? Object.assign({}, fresh, {pool_link_id: spelling}) : fresh;
     });
     var markets = Object.values(byMarket).map(function (market) {
       return Object.values(market).sort(byReplyTime);
@@ -624,8 +769,21 @@
 
 /* USD_FORMATTER */
 
-  function liquidityEstimateDetails(value) {
-    if (value.status !== 'ok') { return ''; }
+  function marketPrice(price) {
+    return Number.isFinite(price) && price >= 0 ? '$' + String(price) : 'Unavailable';
+  }
+
+  function primaryMarketMetrics(value) {
+    if (['ok', 'drained', 'unpriced'].indexOf(value.status) < 0 ||
+        !validLiquidityIdentity(value) || !value.source) { return ''; }
+    var volume = value.volume_24h_usd;
+    return '<br>Target token price: ' + esc(marketPrice(value.price_usd)) +
+      '<br>24-hour pool volume: ' + esc(Number.isFinite(volume) && volume >= 0 ? usd(volume) : 'Unavailable');
+  }
+
+  function liquidityEstimateDetails(value, sides, explicitMatch) {
+    var unavailable = sides ? '<div>Buy/sell counts for the base token are unavailable.</div>' : '';
+    if (value.status !== 'ok' && !(explicitMatch && value.status === 'unpriced')) { return unavailable; }
     var details = '';
     if (value.liquidity_reserve_check === 'not_checkable' &&
         Number.isFinite(value.liquidity_usd) && value.liquidity_usd > 0) {
@@ -635,7 +793,7 @@
     var counts = [activity.trades_last_1h, activity.trades_prior_5h].map(function (count) {
       return Number.isSafeInteger(count) && count >= 0 ? count.toLocaleString('en-US') : null;
     });
-    if (counts[0] === null && counts[1] === null) { return details; }
+    if (counts[0] === null && counts[1] === null) { return details + unavailable; }
     var scope = value.best_pair_market_id ? 'market' : 'pool';
     var stale = 'served_stale' in value || (value.comparison || {}).reason === 'stale_response';
     var timing = stale ? 'at the cached observation' : 'at the source observation';
@@ -650,12 +808,14 @@
       var tradeCount = function (count, label) {
         return count.toLocaleString('en-US') + ' ' + label + (count === 1 ? '' : 's');
       };
-      details += '<div>Provider-reported trades of the queried token ' + timing + '.<br>Last 1 hour: ' +
+      var subject = sides ? 'the base token (' + esc(sides.base_symbol || sides.base_address) + ')' : 'the queried token';
+      details += '<div>Provider-reported trades of ' + subject + ' ' + timing + '.<br>Last 1 hour: ' +
         tradeCount(trades.buys_last_1h, 'buy') + ' · ' + tradeCount(trades.sells_last_1h, 'sell') +
         '<br>Prior 5 hours: ' + tradeCount(trades.buys_prior_5h, 'buy') + ' · ' + tradeCount(trades.sells_prior_5h, 'sell') +
         '<br>These counts cannot verify a sale from your wallet.</div>';
+      return details;
     }
-    return details;
+    return details + unavailable;
   }
 
   function marketComparison(value, formChain) {
@@ -671,44 +831,101 @@
       '<br>Showing ' + esc(comparison.shown_other_markets) + ' of ' + esc(comparison.eligible_other_markets) +
       ' eligible other markets from this lookup. Each estimate describes one market.</div>';
     return panel + comparison.markets.map(function (market) {
-      var asset = market.paired_asset;
-      var identity = market.market_id ?
-        'DexScreener market ID: <code>' + esc(market.market_id) + '</code>' :
-        'Pool ID: <code>' + esc(market.pool_id) + '</code>';
-      var qualifiers = {status: 'ok', best_pair_market_id: market.market_id,
-        liquidity_usd: market.liquidity_usd, liquidity_reserve_check: market.liquidity_reserve_check,
-        trade_activity: market.trade_activity, target_token_trades: market.target_token_trades};
-      if (market.served_stale) { qualifiers.served_stale = true; }
-      var price = market.price_usd;
-      var priceLabel = Number.isFinite(price) && price > 0 ? '$' + String(price) : 'Unavailable';
-      var ref = {chain: comparison.chain, source: comparison.source};
-      ref[market.market_id ? 'market_id' : 'pool_id'] = market.market_id || market.pool_id;
-      if (market.dex) { ref.dex = market.dex; }
-      var choice = marketChoices.push({ref: ref, address: value.address, formChain: formChain}) - 1;
-      return '<div class="rec request-scope"><strong>' +
-        (market.role === 'current' ? 'Current market' : 'Other market') + '</strong><br>' + identity +
-        '<br>Trading venue: ' + esc(market.dex || 'Not reported') +
-        '<br>Paired asset: ' + (asset ? (asset.symbol ? esc(asset.symbol) + ' ' : '') +
-          '<code>' + esc(asset.address) + '</code>' : 'Unconfirmed') +
-        '<br>Target token price: ' + esc(priceLabel) +
-        '<br>Liquidity estimate: ' + esc(usd(market.liquidity_usd)) +
-        '<br>Market retrieved by VetAgent: ' + esc(market.market_retrieved_at || 'Unconfirmed') +
-        (market.served_stale ? ' (stale cached fallback)' : '') + liquidityEstimateDetails(qualifiers) +
-        '<button type="button" data-market-index="' + choice + '">Recheck this market</button></div>';
+      return marketRow(market, comparison, value.address, formChain, false);
     }).join('') + '</details>';
+  }
+
+  function marketRow(market, scope, address, formChain, deferred) {
+    var asset = market.paired_asset;
+    var identity = market.market_id ?
+      'DexScreener market ID: <code>' + esc(market.market_id) + '</code>' :
+      'Pool ID: <code>' + esc(market.pool_id) + '</code>';
+    var qualifiers = {status: 'ok', best_pair_market_id: market.market_id,
+      liquidity_usd: market.liquidity_usd, liquidity_reserve_check: market.liquidity_reserve_check,
+      trade_activity: market.trade_activity, target_token_trades: market.target_token_trades};
+    if (market.served_stale) { qualifiers.served_stale = true; }
+    var ref = {chain: scope.chain, source: scope.source};
+    ref[market.market_id ? 'market_id' : 'pool_id'] = market.market_id || market.pool_id;
+    if (market.dex) { ref.dex = market.dex; }
+    var action = '';
+    if (validMarketRef(ref, address)) {
+      var choice = marketChoices.push({ref: ref, address: address, formChain: formChain, deferred: deferred}) - 1;
+      action = '<button type="button" data-market-index="' + choice + '">' +
+        (deferred ? 'Select this market' : 'Recheck this market') + '</button>';
+    }
+    return '<div class="rec request-scope"><strong>' +
+      (market.role === 'current' ? 'Current market' : 'Other market') + '</strong><br>' + identity +
+      '<br>Trading venue: ' + esc(market.dex || 'Not reported') +
+      '<br>Paired asset: ' + (asset ? (asset.symbol ? esc(asset.symbol) + ' ' : '') +
+        '<code>' + esc(asset.address) + '</code>' : 'Unconfirmed') +
+      '<br>Target token price: ' + esc(marketPrice(market.price_usd)) +
+      '<br>Liquidity estimate: ' + esc(usd(market.liquidity_usd)) +
+      '<br>Market retrieved by VetAgent: ' + esc(market.market_retrieved_at || 'Unconfirmed') +
+      (market.served_stale ? ' (stale cached fallback)' : '') + liquidityEstimateDetails(qualifiers) +
+      action + '</div>';
+  }
+
+  function recoveryMarkets(value, ref, address, formChain) {
+    var selection = value.market_selection || {}, alternatives = value.market_alternatives;
+    var network = value.network_selection;
+    if (!alternatives || alternatives.status !== 'available' || value.status !== 'unavailable' ||
+        selection.status !== 'unavailable' || selection.reason !== 'market_not_observed' ||
+        !sameMarketRef(ref, selection.requested) || value.served_stale ||
+        alternatives.chain !== ref.chain || alternatives.source !== ref.source ||
+        typeof value.address !== 'string' || !sameAddress({address: value.address, best_pair_chain: ref.chain}, address) ||
+        (value.best_pair_chain && value.best_pair_chain !== ref.chain) ||
+        (network && (network.status !== 'matched' || network.requested_chain !== ref.chain ||
+          network.returned_chain !== ref.chain)) ||
+        !Array.isArray(alternatives.markets)) { return ''; }
+    var marketIDs = new Set();
+    var rows = alternatives.markets.slice(0, 2).filter(function (market) {
+      if (!market || market.role !== 'other' || market.served_stale || !!market.market_id === !!market.pool_id) {
+        return false;
+      }
+      var candidate = {chain: ref.chain, source: ref.source};
+      candidate[market.market_id ? 'market_id' : 'pool_id'] = market.market_id || market.pool_id;
+      if (market.dex) { candidate.dex = market.dex; }
+      if (!validMarketRef(candidate, address) ||
+          samePoolID(ref.chain, candidate.pool_id || candidate.market_id, ref.pool_id || ref.market_id)) { return false; }
+      var id = candidate.pool_id || candidate.market_id;
+      if (ref.chain !== 'solana') { id = id.toLowerCase(); }
+      if (marketIDs.has(id)) { return false; }
+      marketIDs.add(id);
+      return true;
+    });
+    return rows.length ? '<section class="request-scope"><strong>Other markets from this listing</strong>' +
+      '<p>On ' + esc(ref.chain) + ' from ' + esc(ref.source) +
+      '. Select a market, then recheck it when ready.</p>' + rows.map(function (market) {
+        return marketRow(market, alternatives, address, formChain, true);
+      }).join('') + '</section>' : '';
+  }
+
+  function pinnedMarketScope(ref) {
+    return '<div class="request-scope">Requested market: <code>' + esc(ref.pool_id || ref.market_id) +
+      '</code><br>Provider: ' + esc(ref.source) + (ref.dex ? ' · Venue: ' + esc(ref.dex) : '') +
+      '<br><button type="button" data-market-auto>Use automatic market</button></div>';
   }
 
   document.getElementById('liquidity-clear').addEventListener('click', function () {
     ++liquidityRequest;
+    coinGeckoRetry = null;
     observations = []; historyLoaded = true; storageNotice = '';
+    activeMarket = null;
     setPreset(firstAddress, firstNetwork);
     liquidityButton.disabled = false;
     try { window.localStorage.removeItem(historyKey); }
     catch (e) { storageNotice = 'Could not clear browser storage. Remove this site\u2019s saved data in your browser settings.'; }
+    saveMarketPin();
     showLiquidity('Saved observations cleared from this page. The next recheck starts a new baseline.');
   });
 
   liquidityOutput.addEventListener('click', function (event) {
+    if (event.target.closest('button[data-coingecko-retry]')) {
+      var retry = coinGeckoRetry, link = parsePoolLink(input.value.trim());
+      if (retry && !retry.started && link && link.url === retry.link.url &&
+          selectedNetwork() === retry.formChain) { checkWithCoinGecko(retry); }
+      return;
+    }
     var button = event.target.closest('button[data-market-index]');
     if (button) {
       var choice = marketChoices[Number(button.dataset.marketIndex)];
@@ -717,72 +934,197 @@
       activeMarket = choice.ref;
       network.value = activeMarket.chain;
       networkChosen = true; presetAddress = null;
-      recheckLiquidity();
+      invalidateAssessmentInput();
+      invalidateLiquidity();
+      saveMarketPin();
+      if (choice.deferred) {
+        showLiquidity(pinnedMarketScope(activeMarket) + '<p>Market selected. Use Recheck liquidity to query it.</p>');
+      } else { recheckLiquidity(); }
     } else if (event.target.closest('button[data-market-auto]')) {
       activeMarket = null;
+      saveMarketPin();
       recheckLiquidity();
     }
   });
+
+  function fetchLiquidity(args) {
+    return postMcp('get_token_liquidity', args, 'vetagent-landing-demo', 2);
+  }
+
+  function checkWithCoinGecko(retry) {
+    retry.started = true;
+    var request = ++liquidityRequest, bound = retry.bound, chain = retry.link.chain;
+    var ref = {chain: chain, source: 'coingecko', pool_id: retry.pool};
+    var scope = retry.submitted + '<div class="request-scope">Provider: CoinGecko' +
+      '<br>Pool: <code>' + esc(ref.pool_id) + '</code>' +
+      (bound ? '<br>Saved base token: <code>' + esc(bound.address) + '</code>' : '') + '</div>';
+    var isolated = '<div class="rec">No cross-provider change calculated. ' +
+      (bound ? 'The DEX Screener baseline was kept.' : 'No observation was saved.') + '</div>';
+    var unconfirmed = bound ? 'CoinGecko could not confirm this pool for the saved base token.' :
+      'CoinGecko could not confirm this pool and its tokens.';
+    liquidityButton.disabled = true;
+    showLiquidity(scope + 'Checking CoinGecko\u2026');
+    var args = {address: 'https://dexscreener.com/' + chain + '/' + ref.pool_id,
+      chain_hint: chain, market_ref: ref};
+    fetchLiquidity(args).then(function (value) {
+      if (request !== liquidityRequest) { return; }
+      liquidityButton.disabled = false;
+      var selection = value.market_selection || {}, requested = selection.requested || {};
+      var amount = value.liquidity_usd, sides = value.pool_link_context || {};
+      var identifiedToken = typeof value.address === 'string' && typeof sides.base_address === 'string' &&
+        sameAddress(value, sides.base_address) && (!bound || sameAddress(value, bound.address)) &&
+        sides.target_side === 'base' && typeof sides.quote_address === 'string' && !!sides.quote_address &&
+        !samePoolID(chain, sides.base_address, sides.quote_address);
+      var matched = selection.status === 'matched' && value.source === ref.source &&
+        requested.source === ref.source && requested.chain === chain && value.best_pair_chain === chain &&
+        samePoolID(chain, requested.pool_id, ref.pool_id) && samePoolID(chain, value.best_pair_address, ref.pool_id) &&
+        ((value.network_selection || {}).returned_chain || chain) === chain && identifiedToken;
+      var estimate;
+      if (matched && value.status === 'ok' && Number.isFinite(amount) && amount > 0) {
+        estimate = '<div>Liquidity estimate: ' + esc(usd(amount)) + '</div>';
+        if (value.liquidity_reserve_check === 'not_checkable') {
+          estimate += '<div>Provider estimate. Pool reserve amounts were not checked.</div>';
+        }
+      } else if (matched && value.status === 'drained' && amount === 0) {
+        estimate = '<div>CoinGecko reported zero USD liquidity for this pool.</div>';
+      } else if (matched && value.status === 'unpriced' && amount === null) {
+        estimate = '<div>' + esc(value.note || 'No usable USD liquidity estimate for this pool.') + '</div>';
+      } else {
+        var reasons = {
+          source_unavailable: 'CoinGecko data was unavailable for this lookup.',
+          market_not_observed: 'CoinGecko did not list the requested pool for this token.',
+          identity_unconfirmed: 'The listing did not verify the requested pool identity.',
+          source_changed: 'The reply came from a different provider.'
+        };
+        estimate = '<div>' + unconfirmed + ' ' + esc(reasons[selection.reason] || '') + '</div>';
+      }
+      var observed = matched && value.market_retrieved_at ?
+        '<div>Market retrieved by VetAgent: ' + esc(value.market_retrieved_at) + '</div>' : '';
+      var stale = matched && value.served_stale ? '<div>This reply includes stale cached data.</div>' : '';
+      var pair = matched ? '<div class="request-scope">' + poolSides(sides) + primaryMarketMetrics(value) + '</div>' : '';
+      showLiquidity(scope + pair + estimate + observed + stale + isolated +
+        (matched ? liquidityEstimateDetails(value, sides, true) : ''));
+    }).catch(function (error) {
+      if (request !== liquidityRequest) { return; }
+      liquidityButton.disabled = false;
+      showLiquidity(scope + unconfirmed + ' ' + esc(error.message) + isolated);
+    });
+  }
 
   function recheckLiquidity() {
     var address = input.value.trim();
     if (!address) { return; }
     var chain = selectedNetwork();
+    var link = parsePoolLink(address);
     var ref = activeMarket;
     marketChoices = [];
+    coinGeckoRetry = null;
     var request = ++liquidityRequest;
+    if (looksLikeLink(address) && !link) {
+      liquidityButton.disabled = false;
+      showLiquidity('Enter an HTTPS DEX Screener pool link with a supported network and a full pool ID.');
+      return;
+    }
+    if (link && chain && link.chain !== chain) {
+      liquidityButton.disabled = false;
+      showLiquidity('This pool link is on ' + esc(link.chain) + '. The selected network is ' + esc(chain) +
+        '. Choose Auto or ' + esc(link.chain) + ' to check this pool.');
+      return;
+    }
     var includeBalances = knownAddressOption.checked === true;
     knownAddressActive = includeBalances;
     loadObservations();
-    var submitted = '<div class="request-scope">Submitted address: <code>' + esc(address) +
+    var submitted = '<div class="request-scope">' + (link ? 'Submitted pool link' : 'Submitted address') +
+      ': <code>' + esc(link ? link.url : address) +
       '</code><br>Selected network: ' + esc(chain || 'Auto') + '</div>';
-    if (ref) {
-      submitted += '<div class="request-scope">Requested market: <code>' + esc(ref.pool_id || ref.market_id) +
-        '</code><br>Provider: ' + esc(ref.source) + (ref.dex ? ' · Venue: ' + esc(ref.dex) : '') +
-        '<br><button type="button" data-market-auto>Use automatic market</button></div>';
-    }
-    var args = {address: address, include_other_markets: true, comparison_context: observations.filter(function (row) {
+    if (ref && !link) { submitted += pinnedMarketScope(ref); }
+    var prior = observations.filter(function (row) {
+      if (link) { return linkedObservation(row, link); }
       return sameAddress(row, address) && (!chain || row.best_pair_chain === chain);
-    })};
+    });
+    var bound = link && prior[0];
+    if (bound && !prior.every(function (row) { return sameLinkedTarget(bound, row); })) {
+      liquidityButton.disabled = false;
+      showLiquidity(submitted + 'Saved observations disagree about the pool or base token for this link. ' +
+        'Clear saved observations to start a new lookup.');
+      return;
+    }
+    var args = {address: link ? link.url : address, comparison_context: prior.map(wireObservation)};
+    if (!link) { args.include_other_markets = true; }
     if (chain) { args.chain_hint = chain; }
-    if (ref) { args.market_ref = ref; }
+    if (ref && !link) { args.market_ref = ref; }
+    if (bound) { args.market_ref = {chain: link.chain, source: bound.source, pool_id: bound.best_pair_address}; }
     if (includeBalances) { args.include_known_address_balances = true; }
     liquidityButton.disabled = true;
     showLiquidity(submitted + 'Checking liquidity\u2026');
-    fetch('https://vetagent.dev/mcp', {
-      method: 'POST', headers: {'Content-Type': 'application/json', 'X-MCP-Client': 'vetagent-landing-demo'},
-      body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/call',
-        params: {name: 'get_token_liquidity', arguments: args}})
-    }).then(function (r) { return r.json(); }).then(function (reply) {
+    fetchLiquidity(args).then(function (value) {
       if (request !== liquidityRequest) { return; }
       liquidityButton.disabled = false;
-      if (reply.error) { throw Error(reply.error.message); }
-      var result = reply.result || {};
-      if (result.isError) { throw Error((result.content || [{}])[0].text || 'Liquidity request failed'); }
-      var value = result.structuredContent || JSON.parse(result.content[0].text);
       if (!validContext(value.comparison_context)) { throw Error('Invalid liquidity observation context'); }
-      var selection = value.network_selection || {};
-      var returned = selection.returned_chain || value.best_pair_chain;
-      var differentNetwork = chain && (selection.status === 'different' || (returned && chain !== returned));
-      var context = differentNetwork ? value.comparison_context.filter(function (row) {
-        return row.best_pair_chain === chain;
-      }) : value.comparison_context;
-      var browserEvicted = mergeObservations(context);
-      try { window.localStorage.setItem(historyKey, JSON.stringify(observations)); }
-      catch (e) { storageNotice = 'Browser storage is unavailable; comparisons last until this page closes.'; }
-      var lookup = networkLookupText(selection);
-      var networkNotice = differentNetwork ?
-        '<strong>Market data below is for ' + esc(returned) + '.</strong> ' : '';
-      if (ref && (value.market_selection || {}).status === 'unavailable') {
+      if (link && !verifiedLink(value, link)) {
+        var linkReasons = {
+          source_unavailable: 'DEX Screener was unavailable for this pool.',
+          market_not_observed: 'DEX Screener returned no matching pool for this link.',
+          identity_unconfirmed: 'DEX Screener could not confirm the pool and its tokens.'
+        };
+        var failure = value.market_selection || {}, requested = failure.requested || {};
+        var expectedPool = bound ? bound.best_pair_address : link.pool;
+        var matchingLookup = requested.source === 'dexscreener' && requested.chain === link.chain &&
+          samePoolID(link.chain, requested.pool_id, expectedPool);
+        var unavailable = value.status === 'unavailable' && failure.status === 'unavailable';
+        var linkedFailure = unavailable && (matchingLookup || !('requested' in failure));
+        var limited = unavailable && matchingLookup &&
+          failure.reason === 'source_unavailable' && failure.upstream_http_status === 429;
+        var message = limited ? 'DEX Screener rate-limited this pool lookup.' :
+          ((linkedFailure && linkReasons[failure.reason]) || 'The response could not confirm the linked pool and its tokens.');
+        var targetPool = bound ? bound.best_pair_address : failure.coingecko_retry_pool_id;
+        var eligible = link.chain === 'ethereum' ? /^0x[0-9a-fA-F]{40}$/.test(targetPool || '') :
+          link.chain === 'solana' && canonicalPoolID(link.chain, targetPool) &&
+          targetPool !== targetPool.toLowerCase();
+        if (limited && eligible && samePoolID(link.chain, requested.pool_id, targetPool)) {
+          coinGeckoRetry = {link: link, formChain: chain, bound: bound, pool: targetPool, submitted: submitted};
+          message += '<div><button type="button" data-coingecko-retry>Check this pool with CoinGecko</button></div>';
+        } else if (limited && !bound && link.chain === 'solana' && link.pool === link.pool.toLowerCase()) {
+          message += ' The Solana link does not confirm a canonical pool address. ' +
+            'Copy the full, case-sensitive pool address from DEX Screener and use it in the pool link.';
+        }
+        showLiquidity(submitted + message + ' No new observation saved.');
+        return;
+      }
+      if (bound && !sameLinkedTarget(bound, value)) {
+        showLiquidity(submitted + 'The response did not match the saved pool and base token. No new observation saved.');
+        return;
+      }
+      if (ref && !link && !matchesExplicitMarket(value, ref, address)) {
         var marketReasons = {
           source_changed: 'This lookup returned a different provider.',
           source_unavailable: 'A current listing from the requested provider was unavailable.',
           identity_unconfirmed: 'The listing did not verify the complete market identity.',
           market_not_observed: 'The requested market was not in the returned listings.'
         };
-        networkNotice = '<strong>Could not confirm the requested market.</strong> ' +
-          esc(marketReasons[value.market_selection.reason] || '');
+        var reason = (value.market_selection || {}).reason;
+        showLiquidity(submitted + '<p><strong>Could not confirm the requested market.</strong> ' +
+          esc(marketReasons[reason] || 'The reply did not verify the same market and token.') +
+          ' No new observation saved.</p>' + recoveryMarkets(value, ref, address, chain));
+        return;
       }
+      var selection = value.network_selection || {};
+      var returned = selection.returned_chain || value.best_pair_chain;
+      var differentNetwork = chain && (selection.status === 'different' || (returned && chain !== returned));
+      var context = differentNetwork ? value.comparison_context.filter(function (row) {
+        return row.best_pair_chain === chain;
+      }) : value.comparison_context;
+      if (link) {
+        context = context.filter(function (row) {
+          return row.source === value.source && row.best_pair_chain === link.chain &&
+            samePoolID(link.chain, row.best_pair_address, value.best_pair_address) && sameAddress(row, value.address);
+        }).map(function (row) { return Object.assign({}, row, {pool_link_id: link.pool}); });
+      }
+      var browserEvicted = mergeObservations(context);
+      saveObservations();
+      var lookup = networkLookupText(selection);
+      var networkNotice = differentNetwork ?
+        '<strong>Market data below is for ' + esc(returned) + '.</strong> ' : '';
       if (lookup) { networkNotice += esc(lookup); }
       if (networkNotice) { networkNotice = '<div class="request-scope">' + networkNotice + '</div>'; }
       var venue = value.best_pair_market_id ?
@@ -792,11 +1134,12 @@
       var tradingVenue = value.best_pair_dex || (value.best_pair_market_id ? 'curve' : '');
       var details = '<div class="request-scope">Returned network: ' + esc(returned || 'Not reported') +
         '<br>' + venue + (tradingVenue ? '<br>Trading venue: ' + esc(tradingVenue) : '') +
+        (link ? poolSides(value.pool_link_context) : '') +
         '<br>Provider: ' + esc(value.source || 'Not reported');
       if ('market_retrieved_at' in value) {
         details += '<br>Market retrieved by VetAgent: ' + esc(value.market_retrieved_at || 'Unconfirmed');
       }
-      details += '<br>Reply time: ' + esc(value.checked_at) + '</div>';
+      details += '<br>Reply time: ' + esc(value.checked_at) + primaryMarketMetrics(value) + '</div>';
       var comparison = value.comparison || {};
       var transition = comparison.pool_transition || {};
       var venueLabel = value.best_pair_market_id || transition.previous_market_id ? 'market' : 'pool';
@@ -850,9 +1193,9 @@
       var estimate = '<div>' + estimateLabel + esc(usd(value.liquidity_usd)) + '</div>';
       if (value.status === 'not_found') {
         estimate = '<div>No trading pair was found.</div>';
-      } else if (value.status === 'unpriced' && (ref || value.best_pair_market_id) && validLiquidityIdentity(value)) {
+      } else if (value.status === 'unpriced' && (link || ref || value.best_pair_market_id) && validLiquidityIdentity(value)) {
         estimate = '<div>No USD liquidity estimate for this market.</div>';
-        if (ref && (value.market_selection || {}).status === 'matched' &&
+        if ((link || ref) && (value.market_selection || {}).status === 'matched' &&
             value.unpriced_reason === 'no_independently_priced_reserve') {
           estimate += '<div>' + esc(value.note) + '</div>';
         }
@@ -863,9 +1206,10 @@
           estimate + '<div>The provider reported zero liquidity for this ' + (marketZero ? 'market' : 'pool') + '.</div>' :
           '<div>No pool-specific zero was available for comparison.</div>';
       }
-      var balances = includeBalances ? knownAddressSummary(value, address, chain, returned) : '';
-      showLiquidity(submitted + networkNotice + details + estimate + liquidityEstimateDetails(value) +
-        marketComparison(value, chain) + change + balances +
+      var balances = includeBalances ? knownAddressSummary(value, link ? value.address : address, chain, returned) : '';
+      showLiquidity(submitted + networkNotice + details + estimate +
+        liquidityEstimateDetails(value, link && value.pool_link_context, !!(link || ref)) +
+        (link ? '' : marketComparison(value, chain)) + change + balances +
         '<div class="rec">These are USD estimates and reply times; source data may be cached. ' +
         'A difference can reflect valuation and is not a measured reserve flow or executable sell depth. ' +
         'Saved baselines are observations supplied by this browser.</div>');
@@ -877,12 +1221,20 @@
   }
   liquidityButton.addEventListener('click', recheckLiquidity);
   loadObservations();
-  if (observations.length) {
+  if (restoredPin) {
+    setPreset(restoredPin.address, restoredPin.ref.chain);
+    activeMarket = restoredPin.ref;
+    networkChosen = true;
+    knownAddressOption.checked = false;
+    showLiquidity(pinnedMarketScope(activeMarket) + '<p>Saved market. Use Recheck liquidity to check it again.</p>');
+  } else if (observations.length) {
     var lastObservation = observations.reduce(function (latest, row) {
       return Date.parse(row.checked_at) >= Date.parse(latest.checked_at) ? row : latest;
     });
-    setPreset(lastObservation.address, lastObservation.best_pair_chain);
-  }
+    var restored = lastObservation.pool_link_id ? 'https://dexscreener.com/' +
+      lastObservation.best_pair_chain + '/' + lastObservation.pool_link_id : lastObservation.address;
+    setPreset(restored, lastObservation.best_pair_chain);
+  } else { updateFormInput(); }
 })();
 </script>
 </body>

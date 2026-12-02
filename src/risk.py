@@ -248,6 +248,8 @@ def _note_market_rows(data, retrieved_at, stale=False):
         return
     containers = (data.get("pairs"), data.get("data")) if isinstance(data, dict) else (data,)
     for rows in containers:
+        if isinstance(rows, dict):
+            rows = [rows]  # A direct pool lookup returns one resource.
         if isinstance(rows, list):
             for row in rows:
                 if isinstance(row, dict):
@@ -570,7 +572,9 @@ def validate_address(address):
     Never Solana: base58 is case-significant and lowercasing one would be a different
     address, or no address at all.
     """
-    address = (address or "").strip().split("?")[0]
+    if not isinstance(address, str):
+        raise ValueError("Invalid token address: expected a string")
+    address = address.strip().split("?")[0]
     if not address or (not _looks_evm(address) and not _looks_solana(address)):
         raise ValueError(
             "Invalid token address: %r (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)" % address)
@@ -4524,6 +4528,8 @@ def _dex_market_rows(rows, address=None, chain=None):
     if not isinstance(rows, list):
         return None
     usable = [pair for pair in rows if _dex_market_pair_usable(pair, address, chain)]
+    if len(usable) != len(rows) and (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+        reads["incomplete_chain_listing"] = True
     return usable if usable or not rows else None
 
 
@@ -4581,6 +4587,8 @@ def _fallback_market_rows(rows, address, network):
                if (pool := _validated_chain_pool_id(value, network))):
             pair.evm_identity = False
             pair.pool_identity = None
+    if len(usable) != len(rows) and reads is not None:
+        reads["incomplete_chain_listing"] = True
     return usable if usable or not rows else None
 
 
@@ -4936,9 +4944,60 @@ def _reported_max_sell(response, address, chain, pool_link, scope_reason):
             "unit": "token_smallest_unit", "pool_link": pool_link}
 
 
-async def assess(address, chain_hint=None, verbose=False):
+class AssessmentScopeError(ValueError):
+    """Valid assessment input, but the requested network was not established."""
+
+    def __init__(self, requested_chain, observed_chain, reason):
+        self.requested_chain = requested_chain
+        self.observed_chain = observed_chain
+        self.reason = reason
+        observed = "observed %s" % observed_chain if observed_chain else "market network unconfirmed"
+        super().__init__("Requested network %s was not assessed: %s (%s). "
+                         "Use soft mode to inspect the returned scope."
+                         % (requested_chain, observed, reason))
+
+
+def _require_assessment_network(result, requested, markets, source, address):
+    """A caller preference or an echoed hint cannot supply missing market evidence."""
+    evidence = result.get("evidence") or {}
+    pair = evidence.get("best_pair") or {}
+    selected_chain = _canonical_chain(pair.get("chain")) if isinstance(pair.get("chain"), str) else ""
+    independent = set()
+    for row in markets:
+        chain = _canonical_chain(row.get("chainId"))
+        if (chain in _KNOWN_CHAINS and source in ("dexscreener", "coingecko", "geckoterminal")
+                and _pair_has_token(row, address)
+                and (chain == selected_chain or _market_pool_identity(row)
+                     or _liquidity_market_id(row, source, address))):
+            independent.add(chain)
+    observed = next(iter(independent)) if len(independent) == 1 else None
+    conflict = len(independent) > 1
+    for declaration in (evidence.get("chain_searched"), pair.get("chain")):
+        if declaration not in (None, ""):
+            declared = _canonical_chain(declaration) if isinstance(declaration, str) else None
+            conflict |= declared not in _KNOWN_CHAINS or bool(observed and declared != observed)
+    if "network_selection" in result:
+        selection = result["network_selection"]
+        expected_status = "matched" if observed == requested else "different" if observed else "unresolved"
+        conflict |= (not isinstance(selection, dict) or
+                     selection.get("requested_chain") != requested or
+                     selection.get("status") != expected_status or
+                     selection.get("returned_chain") != observed)
+    if conflict or observed != requested:
+        reason = "conflicting_network" if conflict else "different_network" if observed else "unconfirmed_network"
+        raise AssessmentScopeError(requested, observed, reason)
+
+
+async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False):
     """The core call: a token's risk profile. Fail closed, address validated up front."""
     address = validate_address(address)
+    if chain_hint is not None and not isinstance(chain_hint, str):
+        raise ValueError("chain_hint must be a network name")
+    if type(require_requested_network) is not bool:
+        raise ValueError("require_requested_network must be a boolean")
+    strict_chain = _canonical_chain(chain_hint)
+    if require_requested_network and strict_chain not in _KNOWN_CHAINS:
+        raise ValueError("require_requested_network needs a supported explicit chain_hint")
     _begin_request()            # per-request; drained into evidence at the end
     signals, evidence, data_gaps = [], {}, []
     pool_id = None
@@ -5283,6 +5342,10 @@ async def assess(address, chain_hint=None, verbose=False):
         if _STALE_CAPS_CONFIDENCE and result.get("confidence") == "high":
             result["confidence"] = "medium"
             result["evidence"]["confidence"] = "medium"   # the verbose copy must agree
+    if require_requested_network:
+        _require_assessment_network(result, strict_chain,
+                                    [displayed_market] if displayed_market is not None else scope,
+                                    source, address)
     if not verbose:
         # Slim by default: an agent has no use for raw fields like reserves, txHash
         # or taxDistribution.
@@ -5453,6 +5516,34 @@ def _market_comparison(current, pairs, source, target, reads, conflicts):
             "markets": markets}
 
 
+def _market_alternatives(ref, pairs, source, target, reads):
+    """Other qualified markets from this complete exact-source lookup, never a fallback."""
+    if (pairs is None or source != ref["source"] or _stale_hits()
+            or reads.get("incomplete_chain_listing")):
+        return None
+    chain = ref["chain"]
+    scoped = [row for row in pairs if _canonical_chain(row.get("chainId")) == chain
+              and _pair_has_token(row, target)]
+    if source == "dexscreener" and _dex_identity_conflicts(
+            [*pairs, *(row for row, _, _ in reads["rows"].values())], chain, check_zero=True):
+        return None
+    eligible = {}
+    for row in _market_candidates(scoped, chain, target):
+        depth = _pair_liquidity(row)
+        market = _compared_market(row, source, chain, target, reads, depth, "other")
+        if market is None:
+            continue
+        identity = market.get("pool_id") or market["market_id"]
+        key = identity if chain == "solana" else identity.lower()
+        eligible.setdefault(key, (depth, market))
+    if not eligible:
+        return None
+    shown = sorted(eligible, key=lambda key: (-eligible[key][0], key))[:2]
+    return {"status": "available", "chain": chain, "source": source,
+            "eligible_markets": len(eligible), "shown_markets": len(shown),
+            "markets": [eligible[key][1] for key in shown]}
+
+
 def _validate_market_ref(ref, address, chain_hint):
     if (type(ref) is not dict or set(ref) - {"chain", "source", "pool_id", "market_id", "dex"}
             or ("pool_id" in ref) == ("market_id" in ref)):
@@ -5596,21 +5687,140 @@ async def _known_balance_reading(payload, chain_hint, scoped_chain, market, pair
     return await known_address_balances.observe(cf_fetch, _CHAIN_RPC[chain], reading, tokens, reason)
 
 
+def _coingecko_link_pool(chain, slug):
+    if chain == "ethereum" and _EVM_RE.fullmatch(slug):
+        return slug.lower()
+    # A lower-case DEX page key could be an alias for another Solana public key.
+    if chain == "solana" and slug != slug.lower():
+        return _validated_chain_pool_id(slug, chain)
+    return None
+
+
+def _dex_pool_link(value, chain_hint, ref):
+    if not isinstance(value, str) or "://" not in value:
+        return None
+    match = re.fullmatch(r"(?i:https://(?:www\.)?dexscreener\.com)/([a-z]+)/([A-Za-z0-9]+)/?(?:[?#][^\s]*)?", value)
+    if not match or len(value) > 2048:
+        raise ValueError("Use a complete HTTPS DEX Screener pool link.")
+    chain, slug = match.groups()
+    # DEX Screener also publishes lowercased Solana page slugs. These are
+    # lookup keys only. The reply must identify its canonical pool address.
+    page_slug = chain == "solana" and re.fullmatch(r"[a-z1-9]{32,44}", slug)
+    if chain not in _KNOWN_CHAINS or not (_validated_chain_pool_id(slug, chain) or page_slug):
+        raise ValueError("Use a supported network and a complete pool ID in the DEX Screener link.")
+    if chain_hint is not None and (not isinstance(chain_hint, str) or _canonical_chain(chain_hint) != chain):
+        raise ValueError("The DEX Screener link and chain_hint must identify the same network.")
+    if chain != "solana":
+        slug = slug.lower()
+    if ref is not None:
+        expected = ref.get("pool_id") if isinstance(ref, dict) else None
+        if isinstance(ref, dict) and ref.get("source") == "coingecko":
+            pool = _coingecko_link_pool(chain, slug)
+            if (pool is None or not isinstance(expected, str) or _coingecko_link_pool(chain, expected) != pool
+                    or ref.get("chain") != chain or set(ref) != {"source", "chain", "pool_id"}):
+                raise ValueError("CoinGecko requires an exact Ethereum or Solana pool address.")
+            return chain, pool
+        if (not _validated_chain_pool_id(expected, chain) or ref.get("chain") != chain
+                or ref.get("source") != "dexscreener" or set(ref) - {"pool_id", "chain", "source", "dex"}
+                or slug != expected and not ((chain != "solana" or page_slug) and slug == expected.lower())):
+            raise ValueError("The DEX Screener link and market_ref must identify the same pool.")
+        if "dex" in ref and not (isinstance(ref["dex"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", ref["dex"])):
+            raise ValueError("market_ref.dex must be a complete trading venue ID.")
+    return chain, slug
+
+
+async def _read_dex_pool_link(chain, slug):
+    data = await _fetch_json("https://api.dexscreener.com/latest/dex/pairs/%s/%s" % (chain, slug))
+    if not isinstance(data, dict) or "pairs" not in data:
+        return None, "source_unavailable"
+    rows = data["pairs"]
+    if (rows is None or rows == []) and not data.get("pair"):
+        return None, "source_unavailable" if _stale_hits() else "market_not_observed"
+    if not isinstance(rows, list):
+        return None, "source_unavailable"
+    if len(rows) != 1 or not _dex_market_pair_usable(rows[0], None, chain):
+        return None, "identity_unconfirmed"
+    row = rows[0]
+    pool = _market_pool_identity(row)
+    if not pool or data.get("pair") is not None and data["pair"] != row:
+        return None, "identity_unconfirmed"
+    if chain == "solana":
+        published_slug = pool.lower() == slug and row.get("url") == "https://dexscreener.com/solana/" + slug
+        if pool != slug and not published_slug:
+            return None, "identity_unconfirmed"
+    elif pool.lower() != slug:
+        return None, "identity_unconfirmed"
+    base, quote = _market_token_sides(row)
+    if (base == quote or not all(_validated_chain_pool_id(side, chain) if chain == "solana"
+                                 else _EVM_RE.fullmatch(side) for side in (base, quote))):
+        return None, "identity_unconfirmed"
+    return row, None
+
+
+async def _read_coingecko_pool_link(chain, pool):
+    net = _GT_NETWORK[chain]
+    for url, headers, source in _onchain_sources("networks/%s/pools/%s" % (net, _urlq(pool))):
+        if source == "coingecko":
+            response = await _fetch_json(url, headers=headers, mark_missing=True, retries=0)
+            break
+    else:
+        return None, "source_unavailable"
+    if response is NO_DATA:
+        return None, "market_not_observed"
+    raw = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(raw, dict):
+        return None, "source_unavailable"
+    attrs = raw.get("attributes")
+    if not isinstance(attrs, dict) or "address" not in attrs:
+        return None, "identity_unconfirmed"
+    claim = _discovery_pool_claim(raw.get("id"), attrs, raw.get("relationships"), net, {})
+    if not claim or _coingecko_link_pool(chain, claim[0]) != pool:
+        return None, "identity_unconfirmed"
+    rows = _fallback_market_rows([raw], claim[1][0], net)
+    return (rows[0], None) if rows else (None, "identity_unconfirmed")
+
+
 async def liquidity(address, chain_hint=None, *, include_known_address_balances=False,
                     include_other_markets=False, market_ref=None):
     """Liquidity snapshot. Same validation and pool-picking logic as assess."""
-    address = validate_address(address)
-    if market_ref is not None:
-        _validate_market_ref(market_ref, address, chain_hint)
-        chain_hint = market_ref["chain"]
     _begin_request()
-    requested_hint = chain_hint
-    chain_hint, selection = _market_network_preference(address, chain_hint)
+    link = _dex_pool_link(address, chain_hint, market_ref)
     reads = {"cache_at": {}, "rows": {}}
     tracking = _LIQUIDITY_MARKET_READS.set(reads)
     try:
-        options = {"only_source": market_ref["source"]} if market_ref is not None else {}
-        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
+        if link:
+            chain_hint, slug = link
+            source = market_ref["source"] if market_ref is not None else "dexscreener"
+            if source == "coingecko":
+                row, reason = await _read_coingecko_pool_link(chain_hint, slug)
+            else:
+                row, reason = await _read_dex_pool_link(chain_hint, slug)
+            if reason:
+                failed_lookup = {"status": "unavailable", "reason": reason,
+                                 "requested": market_ref or {"source": source, "chain": chain_hint, "pool_id": slug}}
+                if (source == "dexscreener" and reason == "source_unavailable"
+                        and _failure_detail(source).split()[:2] == [source, "429"]):
+                    failed_lookup["upstream_http_status"] = 429
+                    retry_pool = _coingecko_link_pool(chain_hint, slug) if _onchain_key() else None
+                    if retry_pool:
+                        failed_lookup["coingecko_retry_pool_id"] = retry_pool
+                note = ("CoinGecko could not confirm the requested pool and its tokens." if source == "coingecko"
+                        else "Could not confirm the pool in the supplied DEX Screener link.")
+                return _disclosed({"address": "", "status": "unavailable", "market_selection": failed_lookup,
+                                   "note": note})
+            address, _ = _market_token_sides(row)
+            pairs = [row]
+            if market_ref is None:
+                market_ref = {"source": source, "chain": chain_hint, "pool_id": row["pairAddress"]}
+        address = validate_address(address)
+        if market_ref is not None:
+            _validate_market_ref(market_ref, address, chain_hint)
+            chain_hint = market_ref["chain"]
+        requested_hint = chain_hint
+        chain_hint, selection = _market_network_preference(address, chain_hint)
+        if not link:
+            options = {"only_source": market_ref["source"]} if market_ref is not None else {}
+            pairs, source = await _load_pairs(address, chain_hint, network_selection=selection, **options)
     finally:
         _LIQUIDITY_MARKET_READS.reset(tracking)
 
@@ -5623,21 +5833,38 @@ async def liquidity(address, chain_hint=None, *, include_known_address_balances=
         if market is not None:
             retrieved_at, _ = _market_retrieval(market, reads)
             result["market_retrieved_at"] = retrieved_at
+            if link:
+                base, quote = _market_token_sides(market)
+                result["pool_link_context"] = {
+                    "base_address": base, "quote_address": quote,
+                    "base_symbol": _ascii_safe(market["baseToken"].get("symbol")),
+                    "quote_symbol": _ascii_safe(market["quoteToken"].get("symbol")), "target_side": "base",
+                }
         conflicts = set()
-        if result["status"] == "ok" and market is not None:
+        exact_unpriced = (result["status"] == "unpriced"
+                          and (market_selection or {}).get("status") == "matched")
+        if market is not None and (result["status"] == "ok" or exact_unpriced):
             if source == "dexscreener":
                 conflicts = _dex_identity_conflicts(
                     [*pairs, *(row for row, _, _ in reads["rows"].values())], _canonical_chain(scoped_chain))
             identity = result.get("best_pair_address") or result.get("best_pair_market_id")
             if identity and (identity if scoped_chain == "solana" else identity.lower()) in conflicts:
                 identity = None
-            result.update(_liquidity_trades(market, address, source, identity))
+            if identity or not exact_unpriced:
+                result.update(_liquidity_trades(market, address, source, identity))
         if include_known_address_balances is True:
             result["known_address_balances"] = await _known_balance_reading(
                 result, requested_hint, scoped_chain, market, pairs or ())
         if include_other_markets is True:
-            result["market_comparison"] = _market_comparison(
-                market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
+            if link:
+                result["market_comparison"] = {"status": "unavailable", "reason": "direct_pool_lookup"}
+            else:
+                result["market_comparison"] = _market_comparison(
+                    market if result["status"] == "ok" else None, pairs, source, address, reads, conflicts)
+                if (market_selection or {}).get("reason") == "market_not_observed":
+                    alternatives = _market_alternatives(market_ref, pairs, source, address, reads)
+                    if alternatives is not None:
+                        result["market_alternatives"] = alternatives
         return result
 
     if market_ref is not None:
@@ -5846,8 +6073,22 @@ def _parse_new_pool_listing(data, net, kind):
     return parsed, refs, claims
 
 
-async def new_pools(chain="solana", limit=10, listing="mixed"):
+async def new_pools(chain="solana", limit=10, listing="mixed", *, min_liquidity_usd=None,
+                    min_volume_24h_usd=None, require_activity_both_windows=False):
     """Scan both discovery listings by default, or only the selected trending listing."""
+    for name, value in (("min_liquidity_usd", min_liquidity_usd),
+                        ("min_volume_24h_usd", min_volume_24h_usd)):
+        if value is not None:
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError("%s must be a finite nonnegative number" % name)
+    if type(require_activity_both_windows) is not bool:
+        raise ValueError("require_activity_both_windows must be a boolean")
+    filtered = (min_liquidity_usd is not None or min_volume_24h_usd is not None
+                or require_activity_both_windows)
     _begin_request()
     if not isinstance(listing, str) or listing not in ("mixed", "trending"):
         raise ValueError("Invalid listing: expected mixed or trending")
@@ -5862,6 +6103,7 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     limit = max(1, min(50, limit))
 
     merged, references, provider_claims = {}, {}, {}
+    filter_readings = {}
     reachable = False
     # Which of the two sources actually answered. `reachable` goes true if EITHER does,
     # so a run with trending down returned a smaller `scanned`, no error, and nothing to
@@ -5887,6 +6129,14 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
             continue  # neither provider supplied a usable listing
         sources_ok.append(kind)
         reachable = True
+        if filtered:
+            for item in data["data"]:
+                identity = item.get("id")
+                if identity in parsed and identity not in filter_readings:
+                    attributes = item.get("attributes") or {}
+                    filter_readings[identity] = (
+                        _market_number(attributes.get("reserve_in_usd")),
+                        _market_number((attributes.get("volume_usd") or {}).get("h24")))
         accepted = provider_claims.setdefault(provider, {})
         for identity, values in claims.items():
             accepted.setdefault(identity, set()).update(values)
@@ -5915,7 +6165,18 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
     # handed believed it had seen twenty pools. A silent cap reads as full coverage.
     # count now describes the array beside it, and scanned says what there was before
     # the cap, so neither number can stand in for the other.
-    shown = list(merged.items())[:limit]
+    matched = list(merged.items())
+    if filtered:
+        def matches(item):
+            identity, row = item
+            depth, volume = filter_readings[identity]
+            activity = row.get("trade_activity") or {}
+            return ((min_liquidity_usd is None or depth is not None and depth >= min_liquidity_usd)
+                    and (min_volume_24h_usd is None or volume is not None and volume >= min_volume_24h_usd)
+                    and (not require_activity_both_windows or
+                         activity.get("trades_last_1h", 0) > 0 and activity.get("trades_prior_5h", 0) > 0))
+        matched = [item for item in matched if matches(item)]
+    shown = matched[:limit]
     assessment_chain = _GT_TO_CHAIN.get(net, net)
     if assessment_chain in _KNOWN_CHAINS:
         for pid, row in shown:
@@ -5945,4 +6206,6 @@ async def new_pools(chain="solana", limit=10, listing="mixed"):
                        "sources_failed": sources_failed, "pools": [row for _, row in shown]}
     if listing == "trending":
         result["listing"] = "trending"
+    if filtered:
+        result["matched_count"] = len(matched)
     return _disclosed(result)

@@ -10,7 +10,7 @@
 |---|---|---|
 | Correctness | 20.0 | 30 |
 | Coverage | 10.8 | 20 |
-| Credibility | 14.9 | 20 |
+| Credibility | 15.1 | 20 |
 | Distribution | 3.3 ⚠️ | 15 |
 | Demand | 0.0 | 15 |
 
@@ -27,15 +27,15 @@
 
 | Dimension | Item | Score | Max | Evidence |
 |---|---|---|---|---|
-| Correctness | tests all green | 5.0 | 5 | test_risk.py 1842 passed, 0 failed All passed; test_mcp.py 6460 passed, 0 failed All passed; test_http_telemetry.py 861 passed, 0 failed All passed |
+| Correctness | tests all green | 5.0 | 5 | test_risk.py 1882 passed, 0 failed All passed; test_mcp.py 6544 passed, 0 failed All passed; test_http_telemetry.py 911 passed, 0 failed All passed |
 | Correctness | false positive rate (healthy rated high) | 5.0 | 5 | 1.9% |
 | Correctness | false-block rate (liquid healthy rated medium or high) | 2.0 | 5 | 13.0% (20 of 154) |
 | Correctness | unknown rate (benchmark, cached upstreams) | 2.0 | 5 | 20.7% |
-| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 94.5% of 889, 2026-11-22 to 2026-11-29 |
-| Correctness | production guards observed live | 5.0 | 5 | 429 after 61 calls; batch of 11 -> HTTP 400; service 00e59b8 on 2026-11-29 |
+| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 95.4% of 1199, 2026-11-25 to 2026-12-02 |
+| Correctness | production guards observed live | 5.0 | 5 | 429 after 63 calls; batch of 11 -> HTTP 400; service 88fb4d8 on 2026-12-02 |
 | Coverage | risk dimensions covered, per advertised chain | 10.8 | 20 | 39 / 72 chain-dimension cells |
 | Credibility | recall is measurable | 10.0 | 10 | dead samples: 30 (need ≥20) |
-| Credibility | days of snapshots | 4.9 | 10 | 89 of 180 days |
+| Credibility | days of snapshots | 5.1 | 10 | 91 of 180 days |
 | Distribution | channels listed on | 3.3 | 10 | 4 / 12 |
 | Distribution | external callers | — | 5 | not measured (needs CLOUDFLARE_API_TOKEN, see bench/usage.py) |
 | Demand | paying users | 0.0 | 10 | 0 |

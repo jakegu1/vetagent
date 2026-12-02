@@ -7894,6 +7894,235 @@ def test_t111_unpriced_activity_checks_sells_of_the_target():
               (gap["reason"] == risk._TRADED_DEPTH_REASON) == (base_buys > 0), str(gap))
 
 
+def _batch_market(chain="ethereum", *, unpriced=False, quote_target=False):
+    target, other = WETH.lower(), USDC.lower()
+    return {"chainId": chain, "dexId": "uniswap", "pairAddress": "0x" + "ab" * 20,
+            "baseToken": {"address": other if quote_target else target, "symbol": "BASE"},
+            "quoteToken": {"address": target if quote_target else other, "symbol": "QUOTE"},
+            "priceUsd": "1", "priceNative": "1", "volume": {"h24": 5000},
+            "liquidity": {"usd": None} if unpriced else {"usd": 50000, "base": 25000, "quote": 25000},
+            "txns": {"h1": {"buys": 3, "sells": 2}, "h6": {"buys": 20, "sells": 11},
+                     "h24": {"buys": 40, "sells": 30}}, "pairCreatedAt": 1589841515000}
+
+
+def test_batch_strict_assessment_requires_actual_requested_market_scope():
+    print("\n[BATCH-1] strict assessment does not turn a requested-chain echo into confirmation")
+    async def fetch(url, *args, **kwargs):
+        calls.append(url)
+        return {"pairs": markets} if "dexscreener" in url else risk.NO_DATA if "honeypot" in url else None
+    with patch.object(risk, "_fetch_json", fetch):
+        calls, markets = [], [_batch_market()]
+        soft = run(risk.assess(WETH, "ethereum"))
+        soft_calls = list(calls)
+        calls.clear()
+        try:
+            strict = run(risk.assess(WETH, "eth", require_requested_network=True))
+        except TypeError as error:
+            check("BATCH strict engine option is implemented", False, str(error))
+            return
+        check("BATCH verified same-chain raw scoring and signals are unchanged",
+              all(strict[key] == soft[key] for key in ("risk_level", "risk_score", "signals", "confidence")))
+        check("BATCH strict adds no upstream calls", calls == soft_calls, str(calls))
+        for markets, hint, reason in (([_batch_market()], "bsc", "different_network"),
+                                       ([], "ethereum", "unconfirmed_network")):
+            try:
+                result = run(risk.assess(WETH, hint, require_requested_network=True))
+            except risk.AssessmentScopeError as error:
+                check("BATCH strict scope refusal has a distinct bounded error",
+                      error.requested_chain == hint and error.reason == reason
+                      and len(str(error)) < 300 and "risk_score" not in str(error), str(error))
+            else:
+                check("BATCH strict foreign/unconfirmed scope has no actionable result", False, str(result))
+        markets = [_batch_market(unpriced=True)]
+        normal = run(risk.assess(WETH, "ethereum"))
+        strict = run(risk.assess(WETH, "ethereum", require_requested_network=True))
+        check("BATCH an independently identified unpriced same-chain unknown is preserved",
+              strict["risk_level"] == normal["risk_level"] == "unknown"
+              and strict["signals"] == normal["signals"])
+        original = risk._finalize
+        def conflicting(*args, **kwargs):
+            answer = original(*args, **kwargs)
+            answer["evidence"]["chain_searched"] = "base"
+            return answer
+        with patch.object(risk, "_finalize", conflicting):
+            try:
+                run(risk.assess(WETH, "ethereum", require_requested_network=True))
+            except risk.AssessmentScopeError as error:
+                check("BATCH contradictory reported scope is refused", error.reason == "conflicting_network")
+            else:
+                check("BATCH contradictory reported scope is refused", False)
+
+
+def test_batch_strict_input_errors_are_distinct_and_do_not_fetch():
+    print("\n[BATCH-1] strict option and explicit network are validated before upstream work")
+    async def fetch(*args, **kwargs):
+        calls.append(args)
+        return None
+    cases = [(WETH, None, True), (WETH, "unsupported", True), (WETH, [], True),
+             (WETH, "ethereum", "true"), (WETH, "ethereum", 1), (123, "ethereum", True)]
+    for address, chain, flag in cases:
+        calls = []
+        with patch.object(risk, "_fetch_json", fetch):
+            try:
+                run(risk.assess(address, chain, require_requested_network=flag))
+            except ValueError as error:
+                check("BATCH malformed input is ordinary ValueError without a fetch",
+                      type(error) is ValueError and not calls, str(error))
+            except Exception as error:
+                check("BATCH malformed input is controlled ValueError", False, repr(error))
+            else:
+                check("BATCH malformed input is refused", False)
+
+
+def test_batch_discovery_filters_precede_limit_and_preserve_order_and_coverage():
+    print("\n[BATCH-4/5] optional filters use unrounded observations before the output limit")
+    def item(index, depth, volume, h1=1, h6=3):
+        return {"id": "base_0x" + format(index, "040x"), "attributes": {
+            "name": "TOKEN / USD", "reserve_in_usd": depth, "volume_usd": {"h24": volume},
+            "transactions": {"h1": {"buys": h1, "sells": 0}, "h6": {"buys": h6, "sells": 0}}}}
+    new = [item(1, None, 100), item(2, "9.999999", 100), item(3, "10", 100, 0, 3),
+           item(4, "10", 100, 1, 1), item(5, "10", "20.000001"), item(6, "10", "20")]
+    async def fetch(url, *args, **kwargs):
+        calls.append(url)
+        if "new_pools" in url:
+            return {"data": copy.deepcopy(new)}
+        return {"data": [copy.deepcopy(new[-1]), item(7, "50", "30")]}
+    with patch.object(risk, "_fetch_json", fetch):
+        calls = []
+        old = run(risk.new_pools("base", 2))
+        original_calls = list(calls)
+        try:
+            calls.clear()
+            answer = run(risk.new_pools("base", 2, min_liquidity_usd=10,
+                       min_volume_24h_usd=20, require_activity_both_windows=True))
+        except TypeError as error:
+            check("BATCH discovery filter options are implemented", False, str(error))
+            return
+        check("BATCH filters apply after dedup and before limit with inclusive bounds",
+              [row["pool_id"] for row in answer["pools"]] == [new[4]["id"], new[5]["id"]]
+              and answer["matched_count"] == 3 and answer["scanned"] == 7 and answer["count"] == 2, str(answer))
+        check("BATCH filtering does not change provider reads", calls == original_calls)
+        check("BATCH omitted filters retain original order and no matched_count",
+              "matched_count" not in old and old["pools"][0]["pool_id"] == new[0]["id"])
+        above = run(risk.new_pools("base", 50, min_volume_24h_usd=20.000002))
+        check("BATCH filters compare raw values rather than rounded display values",
+              new[4]["id"] not in [row["pool_id"] for row in above["pools"]])
+        zero = run(risk.new_pools("base", 50, min_liquidity_usd=0))
+        check("BATCH zero bound excludes missing without inventing zero",
+              zero["matched_count"] == 6 and new[0]["id"] not in [row["pool_id"] for row in zero["pools"]])
+        for field, bad in [("min_liquidity_usd", -1), ("min_liquidity_usd", float("nan")),
+                           ("min_volume_24h_usd", float("inf")), ("min_volume_24h_usd", "1"),
+                           ("min_liquidity_usd", True), ("require_activity_both_windows", 1)]:
+            calls.clear()
+            try:
+                run(risk.new_pools("base", **{field: bad}))
+            except ValueError:
+                check("BATCH invalid discovery filters refuse before fetching", not calls)
+            else:
+                check("BATCH invalid discovery filters refuse", False, str((field, bad)))
+        async def partial(url, *args, **kwargs):
+            return {"data": new} if "new_pools" in url else None
+        with patch.object(risk, "_fetch_json", partial):
+            answer = run(risk.new_pools("base", 2, min_liquidity_usd=10))
+        check("BATCH filters retain partial source coverage",
+              answer["status"] == "partial" and answer["sources_failed"] == ["trending"])
+
+
+def test_batch_matched_unpriced_market_keeps_only_verified_activity():
+    print("\n[BATCH-7] a matched unpriced market keeps independent same-pool trade observations")
+    ref = {"source": "dexscreener", "chain": "ethereum", "pool_id": "0x" + "ab" * 20}
+    for reverse in (False, True):
+        pair = _batch_market(unpriced=True, quote_target=reverse)
+        async def load(*args, **kwargs):
+            return [pair], "dexscreener"
+        with patch.object(risk, "_load_pairs", load):
+            answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref))
+        check("BATCH matched unpriced retains null depth and same-pool windows",
+              answer["status"] == "unpriced" and answer["liquidity_usd"] is None
+              and answer.get("trade_activity") == {"trades_last_1h": 5, "trades_prior_5h": 26}, str(answer))
+        check("BATCH unpriced target direction is independently oriented",
+              answer.get("target_token_trades", {}).get("buys_last_1h") == (2 if reverse else 3), str(answer))
+    conflicting = copy.deepcopy(pair)
+    conflicting["baseToken"]["address"] = "0x" + "ff" * 20
+    async def load(*args, **kwargs):
+        return [pair, conflicting], "dexscreener"
+    with patch.object(risk, "_load_pairs", load):
+        answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref))
+    check("BATCH conflicting exact identity has no activity claim",
+          answer["market_selection"]["reason"] == "identity_unconfirmed" and "trade_activity" not in answer)
+
+
+def test_batch_missing_market_has_only_qualified_explicit_alternatives():
+    print("\n[BATCH-9] exact missing market can disclose alternatives without adopting one")
+    ref = {"source": "dexscreener", "chain": "ethereum", "pool_id": "0x" + "cd" * 20}
+    pair = _batch_market()
+    async def load(*args, **kwargs):
+        return [pair], "dexscreener"
+    with patch.object(risk, "_load_pairs", load):
+        old = run(risk.liquidity(WETH, "ethereum", market_ref=ref))
+        answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref, include_other_markets=True))
+    choices = answer.get("market_alternatives", {})
+    check("BATCH exact missing result remains unavailable and does not borrow an estimate",
+          answer["status"] == "unavailable" and "liquidity_usd" not in answer
+          and answer["market_selection"] == {"status": "unavailable", "reason": "market_not_observed", "requested": ref})
+    check("BATCH opt-in same-source same-chain qualified alternatives are separately scoped",
+          choices.get("status") == "available" and choices.get("eligible_markets") == 1
+          and choices.get("shown_markets") == 1 and choices.get("markets", [{}])[0].get("pool_id") == pair["pairAddress"]
+          and choices.get("markets", [{}])[0].get("role") == "other", str(answer))
+    check("BATCH omitted alternative option preserves the old shape", "market_alternatives" not in old)
+    for condition in ("stale", "incomplete", "wrong_source", "wrong_chain", "conflicting_identity", "rate_limit"):
+        async def uncertain(*args, **kwargs):
+            if condition == "stale":
+                risk._stale_hits().append(("https://api.dexscreener.com/list", 120))
+            if condition == "incomplete":
+                risk._LIQUIDITY_MARKET_READS.get()["incomplete_chain_listing"] = True
+            if condition == "rate_limit":
+                return None, "dexscreener"
+            rows = [copy.deepcopy(pair)]
+            if condition == "wrong_chain":
+                rows[0]["chainId"] = "base"
+            if condition == "conflicting_identity":
+                duplicate = copy.deepcopy(rows[0])
+                duplicate["baseToken"]["address"] = "0x" + "ef" * 20
+                rows.append(duplicate)
+            return rows, "coingecko" if condition == "wrong_source" else "dexscreener"
+        with patch.object(risk, "_load_pairs", uncertain):
+            answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref, include_other_markets=True))
+        check("BATCH uncertain coverage/provider/identity does not suggest a market",
+              "market_alternatives" not in answer, str((condition, answer)))
+
+
+def test_batch_market_chain_confirmation_is_not_a_pool_pin():
+    print("\n[BATCH-1] independent selected-market chain does not require a recheckable pool ID")
+    pair = _batch_market()
+    pair.pop("pairAddress")
+    async def fetch(url, *args, **kwargs):
+        return {"pairs": [pair]} if "dexscreener" in url else risk.NO_DATA if "honeypot" in url else None
+    with patch.object(risk, "_fetch_json", fetch):
+        ordinary = run(risk.assess(WETH, "ethereum"))
+        try:
+            strict = run(risk.assess(WETH, "ethereum", require_requested_network=True))
+        except risk.AssessmentScopeError as error:
+            check("BATCH verified selected best_pair.chain is sufficient independent chain evidence", False, str(error))
+        else:
+            check("BATCH verified selected best_pair.chain is sufficient independent chain evidence",
+                  strict["evidence"]["best_pair"]["chain"] == "ethereum"
+                  and strict["signals"] == ordinary["signals"] and strict["risk_score"] == ordinary["risk_score"])
+
+
+def test_batch_incomplete_original_market_listing_never_suggests_alternatives():
+    print("\n[BATCH-9] a filtered malformed source row is uncertain coverage, not a market absence")
+    pair = _batch_market()
+    ref = {"source": "dexscreener", "chain": "ethereum", "pool_id": "0x" + "cd" * 20}
+    malformed = {"chainId": "ethereum", "pairAddress": ref["pool_id"], "baseToken": "unusable"}
+    async def fetch(url, *args, **kwargs):
+        return {"pairs": [pair, malformed]}
+    with patch.object(risk, "_fetch_json", fetch):
+        answer = run(risk.liquidity(WETH, "ethereum", market_ref=ref, include_other_markets=True))
+    check("BATCH dropped original source rows cannot establish requested-market absence",
+          "market_alternatives" not in answer and answer["market_selection"]["reason"] == "source_unavailable", str(answer))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)

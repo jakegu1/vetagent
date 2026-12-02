@@ -158,6 +158,13 @@ always for a composite market ID. For REST, use the network parameter with
 <code>market_dex</code> as applicable. An exact recheck uses the named provider's
 existing listings. Check <code>market_selection</code> for a match, an unavailable
 provider, or a market that could not be verified in the listing.</p>
+<p>For a DEX Screener link with an EVM pool address, a 32-byte EVM pool ID or a
+Solana pool ID on a supported network, paste the link on the homepage or pass it as
+<code>address</code> to MCP <code>get_token_liquidity</code>. VetAgent looks up
+that pool directly. The result identifies both tokens and reports buys and sells
+from the base token's perspective. If DEX Screener rate-limits the lookup, a
+current reading may be unavailable. Use <code>market_ref</code> for composite
+Curve and Balancer market IDs.</p>
 <p>To include balances at known addresses, set <code>include_known_address_balances</code>
 to <code>true</code> in <code>get_token_liquidity</code>, or add
 <code>include_known_address_balances=true</code> to <code>GET /liquidity/{address}</code>.
@@ -540,6 +547,8 @@ _CHECK_INIT = """
   var network = document.getElementById('chain');
   var latestRequest = 0;
   function selectedNetwork() { return network.value; }
+  input.addEventListener('input', invalidateAssessmentInput);
+  network.addEventListener('change', invalidateAssessmentInput);
   document.getElementById('check').addEventListener('submit', function (event) {
     event.preventDefault();
     run();
@@ -558,6 +567,7 @@ CHECK_HTML = _page(
     extra_css=_CHECK_CSS)
 
 _DISCOVERY_EXAMPLE = """import json
+import re
 from urllib.request import Request, urlopen
 
 
@@ -575,6 +585,42 @@ def call(name, arguments):
     return reply["result"]["structuredContent"]
 
 
+def token_key(address, chain):
+    if not isinstance(address, str):
+        return None
+    if chain != "solana":
+        return address.lower() if re.fullmatch(r"0x[0-9a-f]{40}", address, re.I) else None
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    if not 32 <= len(address) <= 44 or any(char not in alphabet for char in address):
+        return None
+    value = 0
+    for char in address:
+        value = value * 58 + alphabet.index(char)
+    size = (value.bit_length() + 7) // 8 + len(address) - len(address.lstrip("1"))
+    return address if size == 32 else None
+
+
+def matches_target(reply, target):
+    chain = target.get("chain_hint")
+    if chain not in ("solana", "ethereum", "base", "bsc", "arbitrum", "optimism", "polygon", "avalanche"):
+        return False
+    wanted = token_key(target.get("address"), chain)
+    if not wanted or token_key(reply.get("address"), chain) != wanted:
+        return False
+    evidence = reply.get("evidence") or {}
+    if not isinstance(evidence, dict):
+        return False
+    pair = evidence.get("best_pair") or {}
+    if (evidence.get("chain_searched") != chain or not isinstance(pair, dict)
+            or pair.get("chain", chain) != chain):
+        return False
+    if "network_selection" not in reply:
+        return True
+    selection = reply["network_selection"]
+    return (isinstance(selection, dict) and selection.get("status") == "matched"
+            and selection.get("requested_chain") == chain and selection.get("returned_chain") == chain)
+
+
 scan = call("find_new_hot_pools", {"chain": "solana", "listing": "trending", "limit": 3})
 print(f"{scan['count']} returned from {scan['scanned']} observed pools")
 if scan["status"] != "ok":
@@ -589,8 +635,8 @@ else:
         print("The first row has no token handoff. Skip it.")
     else:
         risk = call("assess_token_risk", target)
-        if risk.get("evidence", {}).get("chain_searched") != target["chain_hint"]:
-            print("The assessment did not confirm the selected network. Skip this result.")
+        if not matches_target(risk, target):
+            print("The assessment did not confirm this token and network. Skip this result.")
         elif risk["risk_level"] == "unknown":
             print("Unknown risk. Pause and inspect evidence.data_gaps.")
         else:
@@ -620,12 +666,450 @@ def _discovery_fields(schema):
 
 _DISCOVERY_TOOL = next(tool for tool in TOOLS if tool["name"] == "find_new_hot_pools")
 _DISCOVERY_RESULT = _DISCOVERY_TOOL["outputSchema"]
+_DISCOVERY_FORM = """
+<section aria-labelledby="discovery-title">
+<h2 id="discovery-title">Find pools</h2>
+<form id="discovery-form">
+  <div class="discovery-options">
+    <label>Network
+      <select id="discovery-chain">
+        <option value="solana">Solana</option><option value="ethereum">Ethereum</option>
+        <option value="base">Base</option><option value="bsc">BNB Chain</option>
+        <option value="arbitrum">Arbitrum</option><option value="optimism">Optimism</option>
+        <option value="polygon">Polygon</option><option value="avalanche">Avalanche</option>
+      </select>
+    </label>
+    <label>Listing
+      <select id="discovery-listing">
+        <option value="trending">Trending</option><option value="mixed">New and trending</option>
+      </select>
+    </label>
+    <label>Maximum pools <input id="discovery-limit" type="number" min="1" max="50" value="10" required></label>
+    <label>Minimum liquidity (USD) <input id="discovery-min-liquidity" type="number" min="0" step="any"></label>
+    <label>Minimum 24-hour volume (USD) <input id="discovery-min-volume" type="number" min="0" step="any"></label>
+  </div>
+  <label><input id="discovery-active" type="checkbox"> Require trades in both recent windows (last hour and prior five hours)</label>
+  <button id="discovery-go" type="submit">Find pools</button>
+</form>
+<div id="discovery-result" aria-live="polite" role="status"></div>
+<noscript>Enable JavaScript to query here, or run the Python example below.</noscript>
+</section>
+"""
+
+_DISCOVERY_CSS = """
+ #discovery-form{display:grid;gap:.8rem;border:1px solid var(--line);padding:1rem;border-radius:8px}
+ .discovery-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.65rem}
+ .discovery-options label{display:grid;align-content:start;gap:.25rem}
+ #discovery-form input,#discovery-form select,#discovery-form button{
+   color:var(--txt);background:var(--bg);border:1px solid var(--dim);border-radius:5px;font:inherit}
+ .discovery-options input,.discovery-options select,#discovery-go{min-width:0;min-height:44px;padding:.4rem .6rem}
+ #discovery-go{justify-self:start}
+ #discovery-go:disabled{opacity:.65}
+ #discovery-result{margin:.85rem 0}
+ #discovery-result li{margin:.8rem 0}
+ #discovery-result button{
+   min-height:44px;
+   max-width:fit-content;
+   overflow-wrap:anywhere;
+   padding:.35rem .65rem;
+   font:inherit;
+   cursor:pointer}
+ #discovery-result button[aria-disabled=true]{opacity:.65;cursor:wait}
+ #discovery-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
+ .pool-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}
+"""
+
+_DISCOVERY_SCRIPT = r"""
+  var form = document.getElementById('discovery-form');
+  var button = document.getElementById('discovery-go');
+  var output = document.getElementById('discovery-result');
+
+  var generation = 0, listing = null;
+  var networkPrefixes = {ethereum: 'eth', base: 'base', bsc: 'bsc', polygon: 'polygon_pos',
+    arbitrum: 'arbitrum', optimism: 'optimism', avalanche: 'avax', solana: 'solana'};
+
+  function validID(chain, id, isToken) {
+    if (typeof id !== 'string' || id.trim() !== id) { return false; }
+    if (chain !== 'solana') {
+      return /^0x[0-9a-fA-F]{40}$/.test(id) || (!isToken && /^0x[0-9a-fA-F]{64}$/.test(id));
+    }
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id)) { return false; }
+    var alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    var n = 0n;
+    for (var digit of id) { n = n * 58n + BigInt(alphabet.indexOf(digit)); }
+    return id.match(/^1*/)[0].length + (n === 0n ? 0 : Math.ceil(n.toString(2).length / 8)) === 32;
+  }
+
+  function equalID(chain, left, right) {
+    return typeof left === 'string' && typeof right === 'string' &&
+      (chain === 'solana' ? left === right : left.toLowerCase() === right.toLowerCase());
+  }
+
+  function rowHandoff(row, chain, network) {
+    var args = row && row.liquidity_args, ref = args && args.market_ref;
+    var prefix = networkPrefixes[chain];
+    if (!prefix || (network !== undefined && network !== prefix) || !ref || ref.chain !== chain ||
+        args.chain_hint !== chain || !validID(chain, args.address, true) ||
+        !equalID(chain, args.address, row.token_address) || typeof row.pool_id !== 'string' ||
+        (row.assessment_args && (row.assessment_args.chain_hint !== chain ||
+          !equalID(chain, row.assessment_args.address, args.address))) ||
+        Object.keys(args).some(key => !['address', 'chain_hint', 'market_ref'].includes(key)) ||
+        Object.keys(ref).some(key => !['chain', 'source', 'pool_id', 'market_id', 'dex'].includes(key)) ||
+        !['dexscreener', 'geckoterminal', 'coingecko'].includes(ref.source) ||
+        ('dex' in ref && (typeof ref.dex !== 'string' || ref.dex.trim() !== ref.dex ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(ref.dex)))) { return null; }
+    var label = row.pool_id.startsWith(prefix + '_') ? row.pool_id.slice(prefix.length + 1) : row.pool_id;
+    if ('pool_id' in ref) {
+      return !('market_id' in ref) && validID(chain, ref.pool_id, false) &&
+        equalID(chain, label, ref.pool_id) ? args : null;
+    }
+    if (chain !== 'ethereum' || ref.source !== 'dexscreener' || !['curve', 'balancer'].includes(ref.dex) ||
+        typeof ref.market_id !== 'string' || !equalID(chain, ref.market_id, label)) { return null; }
+    var parts = ref.market_id.toLowerCase().split('-');
+    return parts.length === 3 && new Set(parts).size === 3 && parts.every(
+      part => validID(chain, part, true) && !/^0x0{40}$/.test(part)) &&
+      parts.slice(1).includes(args.address.toLowerCase()) ? args : null;
+  }
+
+  function networkAgrees(value, chain, allowUnresolved) {
+    if (!('network_selection' in value)) { return true; }
+    var selection = value.network_selection;
+    return !!selection && selection.requested_chain === chain &&
+      ((selection.status === 'matched' && selection.returned_chain === chain) ||
+       (allowUnresolved && selection.status === 'unresolved' && !('returned_chain' in selection) &&
+        selection.lookup !== 'incompatible_address'));
+  }
+
+  function sameReference(ref, echo) {
+    var key = 'market_id' in ref ? 'market_id' : 'pool_id';
+    return !!echo && echo.chain === ref.chain && echo.source === ref.source &&
+      echo.dex === ref.dex && !(key === 'pool_id' ? 'market_id' in echo : 'pool_id' in echo) &&
+      equalID(ref.chain, echo[key], ref[key]);
+  }
+
+  function marketReceipt(value, args, previousTime) {
+    var ref = args.market_ref, selection = value && value.market_selection;
+    var outcome = {html: '<p>Pool identity unconfirmed. No market reading shown.</p>'};
+    if (!selection || !sameReference(ref, selection.requested) ||
+        !equalID(ref.chain, args.address, value.address) ||
+        !networkAgrees(value, ref.chain, value.status === 'unavailable') ||
+        ('source' in value && value.source !== ref.source) ||
+        ('best_pair_chain' in value && value.best_pair_chain !== ref.chain) ||
+        (ref.dex && 'best_pair_dex' in value && value.best_pair_dex !== ref.dex)) { return outcome; }
+    var compound = 'market_id' in ref;
+    var id = ref[compound ? 'market_id' : 'pool_id'];
+    var key = compound ? 'best_pair_market_id' : 'best_pair_address';
+    if ((compound ? 'best_pair_address' : 'best_pair_market_id') in value ||
+        (key in value && !equalID(ref.chain, value[key], id))) { return outcome; }
+    if (value.status === 'unavailable' && selection.status === 'unavailable') {
+      if (selection.reason === 'source_unavailable') {
+        return {html: '<p>' + esc(ref.source) + ': source unavailable. The pool was not verified.</p>',
+          offerAlternate: ref.source === 'geckoterminal' && !compound};
+      }
+      if (selection.reason === 'market_not_observed') {
+        return {html: '<p>Pool not observed in the listing returned by ' + esc(ref.source) + '.</p>'};
+      }
+      return outcome;
+    }
+    if (selection.status !== 'matched' || selection.reason || !['ok', 'drained', 'unpriced'].includes(value.status) ||
+        value.source !== ref.source || value.best_pair_chain !== ref.chain ||
+        (ref.dex && value.best_pair_dex !== ref.dex) || !equalID(ref.chain, value[key], id)) { return outcome; }
+    var stamp = value.market_retrieved_at;
+    var moment = typeof stamp === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(stamp)
+      ? Date.parse(stamp) : NaN;
+    var trades = value.trade_activity || {};
+    var reason = (value.comparison || {}).reason;
+    var cached = Array.isArray(value.served_stale) && value.served_stale.length;
+    var unchanged = reason === 'no_new_market_data' || (Number.isFinite(previousTime) && moment <= previousTime);
+    var amount = value.status === 'unpriced' || (value.status === 'drained' && value.liquidity_usd !== 0)
+      ? null : value.liquidity_usd;
+    var text = '<p>Pool confirmed on ' + esc(ref.chain) + ' by ' + esc(value.source) +
+      (value.best_pair_dex ? ' (' + esc(value.best_pair_dex) + ')' : '') + '.<br>Market retrieved: ' +
+      (Number.isFinite(moment) ? esc(stamp) : 'Unreported') + '<br>USD liquidity estimate: ' + dollars(amount) +
+      '<br>24-hour pool volume: ' + dollars(value.volume_24h_usd) + '<br>Trades · Last 1 hour: ' +
+      count(trades.trades_last_1h) + ' · Prior 5 hours: ' + count(trades.trades_prior_5h) + '.</p>';
+    if (cached || reason === 'stale_response') { text += '<p>Cached observation; freshness is limited.</p>'; }
+    if (unchanged) { text += '<p>No new market data confirmed.</p>'; }
+    return {html: text, confirmed: true, time: Number.isFinite(moment) && !cached ? moment : null};
+  }
+
+  function riskBound(value, args) {
+    var chain = args.chain_hint, evidence = value && value.evidence;
+    return !!evidence && ['low', 'medium', 'high', 'unknown'].includes(value.risk_level) &&
+      equalID(chain, args.address, value.address) && evidence.chain_searched === chain &&
+      (!evidence.best_pair || !('chain' in evidence.best_pair) || evidence.best_pair.chain === chain) &&
+      networkAgrees(value, chain, false);
+  }
+
+  function riskReceipt(value, args) {
+    if (!riskBound(value, args)) { return '<p>Token or assessment network unconfirmed. Risk result withheld.</p>'; }
+    var ref = args.market_ref, evidence = value.evidence, detail = evidence.pool_link_details || {};
+    var hp = evidence.honeypot || {}, sample = hp.holder_analysis || {};
+    var supported = ['ethereum', 'bsc', 'base'].includes(ref.chain) && validID(ref.chain, ref.pool_id, true);
+    var adopted = detail.adopted_response === 'default' || (detail.adopted_response === 'retry' &&
+      detail.retry && detail.retry.accepted === true &&
+      equalID(ref.chain, detail.retry.reported_pool, detail.reported_pool) && detail.retry.reported_chain === ref.chain);
+    // The engine compares its displayed market. Only adopted provider identities can link this listing row.
+    var identified = supported && adopted && detail.reason === null && detail.reported_chain === ref.chain &&
+      validID(ref.chain, detail.reported_pool, true);
+    var same = identified && equalID(ref.chain, detail.reported_pool, ref.pool_id);
+    var relation = identified ? (same ? 'Same pool' : 'Different pool') + ' · ' + esc(detail.reported_pool) : 'Unconfirmed';
+    var gaps = Array.isArray(evidence.data_gaps) ? evidence.data_gaps : [];
+    var corroboration = gaps.filter(gap => gap && gap.dimension === 'sellability' && gap.source === 'geckoterminal');
+    var complete = identified && hp.simulation_success === true && !hp.simulation_error &&
+      (!('data_gaps' in evidence) || Array.isArray(evidence.data_gaps)) &&
+      !gaps.some(gap => !gap || typeof gap.dimension !== 'string' ||
+        (gap.dimension === 'sellability' && gap.source !== 'geckoterminal'));
+    var html = '<p>Token risk: ' + esc(value.risk_level) + '.' +
+      (value.checked_at ? ' Assessment checked: ' + esc(value.checked_at) + '.' : '') +
+      '<br>Simulator scope for the listed pool: ' + relation +
+      '.<br>' + (complete ? 'Provider reported a completed simulation for its reported pool.' :
+      'Simulation completion is unverified for the listed pool.') +
+      ' An individual holder, amount and route require separate verification.</p>';
+    if (complete) {
+      var tax = hp.sell_tax;
+      var validTax = (typeof tax === 'number' || (typeof tax === 'string' &&
+        /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(tax))) && Number.isFinite(Number(tax)) && Number(tax) >= 0;
+      html += validTax ? '<p>Honeypot.is (available here on Ethereum, Base and BSC only) reported sell tax in the simulated pool: ' +
+        esc(tax) + '%.</p>' : '<p>Honeypot.is (available here on Ethereum, Base and BSC only) did not report a sell tax for this simulation. ' +
+        'A completed sell leg is unverified.</p>';
+      if (!same) { html += '<p>The listed pool has no confirmed sell result from this simulation.</p>'; }
+    } else if (!supported) {
+      html += '<p>' + (ref.chain === 'solana' ? 'No sell simulation runs on Solana.' :
+        'The simulator cannot establish a sell result for this network or pool ID.') + '</p>';
+    }
+    if (evidence.served_stale || value.served_stale) { html += '<p>The assessment includes cached fallback data.</p>'; }
+    corroboration.forEach(gap => {
+      html += '<p>Market corroboration from GeckoTerminal is incomplete. ' +
+        esc(gap.reason || 'Its market observation was unavailable.') + '</p>';
+    });
+    if (value.risk_level === 'unknown' && !Array.isArray(evidence.data_gaps)) {
+      html += '<p>Missing-check details were not supplied.</p>';
+    }
+    if (value.risk_level === 'unknown') { html += '<p>Keep automated actions paused while critical checks are unverified.</p>'; }
+    if (value.recommendation) { html += '<p><strong>Engine recommendation for its assessed market</strong><br>' +
+      esc(value.recommendation) + '</p>'; }
+    var warnings = Array.isArray(value.signals) ? value.signals.filter(
+      signal => signal && ['fatal', 'critical', 'warn'].includes(signal.severity)) : [];
+    if (warnings.length) {
+      html += '<ul>' + warnings.map(signal => '<li><strong>' + esc(signal.name) + '</strong> ' +
+        esc(signal.message) + '</li>').join('') + '</ul>';
+    }
+    if (Number.isSafeInteger(sample.holders) && sample.holders > 0 && Number.isSafeInteger(sample.failed) &&
+        sample.failed >= 0 && sample.failed <= sample.holders) {
+      html += '<p>Separate Honeypot.is holder sample (available here on Ethereum, Base and BSC only): failed sell tests for ' +
+        count(sample.failed) + ' of ' +
+        count(sample.holders) + ' holders.' + (Number.isSafeInteger(sample.siphoned) && sample.siphoned > 0 ?
+        ' Provider flagged possible unauthorized transfers for ' + count(sample.siphoned) + ' holders.' : '') + '</p>';
+    }
+    return html + '<details><summary>Full token assessment and risk signals</summary><pre>' +
+      esc(JSON.stringify(value, null, 2)) + '</pre></details>';
+  }
+
+
+  function field(name) { return document.getElementById('discovery-' + name); }
+  function count(value) {
+    return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString('en-US') : 'Unreported';
+  }
+  function dollars(value) {
+    return Number.isFinite(value) && value >= 0 ? usd(value) : 'Unavailable';
+  }
+  function sources(rows) {
+    return Array.isArray(rows) && rows.length ? rows.map(esc).join(', ') : 'None reported';
+  }
+
+  function submittedFilters(args) {
+    var filters = [args.listing === 'mixed' ? 'New and trending' : 'Trending', 'Limit: ' + args.limit];
+    if ('min_liquidity_usd' in args) { filters.push('Minimum liquidity: $' + args.min_liquidity_usd); }
+    if ('min_volume_24h_usd' in args) { filters.push('Minimum 24-hour volume: $' + args.min_volume_24h_usd); }
+    if (args.require_activity_both_windows) { filters.push('Trades in both recent windows required'); }
+    return '<p>Submitted: ' + filters.map(esc).join(' · ') + '.</p>';
+  }
+
+  function showDiscovery(value, requested) {
+    if (!value || value.chain !== requested.chain || !Array.isArray(value.pools) ||
+        (value.status !== 'ok' && value.status !== 'partial')) {
+      throw Error('The reply did not confirm the requested network and listing coverage. Retry once.');
+    }
+    var rows = value.pools.slice(0, requested.limit), stale = Array.isArray(value.served_stale) ? value.served_stale : [];
+    var partial = value.status === 'partial' || (Array.isArray(value.sources_failed) && value.sources_failed.length);
+    var coverage = '<p>' + (partial ? 'Partial coverage. Some requested listings did not answer.' :
+      'Requested listings answered.') + ' Responded: ' + sources(value.sources_ok) +
+      '. Failed: ' + sources(value.sources_failed) + '.</p>';
+    var filtered = 'min_liquidity_usd' in requested || 'min_volume_24h_usd' in requested ||
+      requested.require_activity_both_windows;
+    var totals = '<p>Examined: ' + count(value.scanned) + (filtered ? ' · Matched: ' +
+      count(value.matched_count) : '') + ' · Displayed: ' + count(rows.length) + '</p>';
+    var cached = stale.length ? '<p>Cached data. Verify the listing before relying on it as current. ' +
+      stale.map(function (entry) {
+        return esc(entry && entry.source || 'Source unreported') + (Number.isSafeInteger(entry && entry.age_seconds) &&
+          entry.age_seconds >= 0 ? ': ' + entry.age_seconds + ' seconds old.' : ': age unreported.');
+      }).join(' ') + '</p>' : '';
+    var list = rows.length ? '<ol>' + rows.map(function (pool, index) {
+      if (!pool || typeof pool !== 'object') { return '<li>Pool identity unreported.</li>'; }
+      var trades = pool.trade_activity || {};
+      return '<li><strong>' + esc(pool.name || 'Unnamed pool') + '</strong><br>Pool: <code>' +
+        esc(pool.pool_id || 'Unreported') + '</code><br>Token: <code>' +
+        esc(pool.token_address || 'Unreported') + '</code><br>Liquidity: ' + dollars(pool.liquidity_usd) +
+        ' · 24-hour volume: ' + dollars(pool.volume_24h_usd) + '<br>Trades · Last 1 hour: ' +
+        count(trades.trades_last_1h) + ' · Prior 5 hours: ' + count(trades.trades_prior_5h) + rowPanel(index) + '</li>';
+    }).join('') + '</ol>' : '<p>No pools ' + (filtered ? 'matched in the observed listings.' :
+      'were returned by the observed listings.') + '</p>';
+    output.innerHTML = '<h3>Pools on ' + esc(requested.chain) + '</h3>' +
+      submittedFilters(requested) + coverage + totals + cached + list;
+  }
+
+
+  function rowPanel(index) {
+    var row = listing.states[index];
+    if (!row || !row.args || listing.version !== generation) { return ''; }
+    function action(kind, label, disabled) {
+      return '<button type="button" data-pool-action="' + kind + '" data-row="' + index +
+        '" data-list="' + generation + '"' + (disabled ? ' aria-disabled="true"' : '') + '>' + label + '</button>';
+    }
+    var alternate = row.offerAlternate && !row.alternateUsed ?
+      action('alternate', 'Check CoinGecko separately', row.marketBusy) : '';
+    return '<div class="pool-actions">' + action('recheck', 'Recheck this pool', row.marketBusy) +
+      action('scope', 'Check token risk and simulation scope', row.riskBusy) + '</div>' +
+      (row.original || '') + alternate + (row.alternate || '') + (row.risk || '');
+  }
+
+  function redraw() {
+    if (!listing) { return; }
+    // Restore the active row control when an unrelated response refreshes the list.
+    var active = document.activeElement && document.activeElement.dataset;
+    showDiscovery(listing.value, listing.requested);
+    if (active && active.poolAction && active.list === String(generation)) {
+      var current = output.querySelector('button[data-pool-action="' + active.poolAction +
+        '"][data-row="' + Number(active.row) + '"]');
+      if (!current && active.poolAction === 'alternate') {
+        current = output.querySelector('button[data-pool-action="recheck"][data-row="' + Number(active.row) + '"]');
+      }
+      if (current) { current.focus({preventScroll: true}); }
+    }
+  }
+
+  async function checkRisk(view, row) {
+    row.riskBusy = true;
+    row.risk = '<p>Checking token risk and simulation scope…</p>';
+    var args = row.args, key = args.chain_hint + ':' +
+      (args.chain_hint === 'solana' ? args.address : args.address.toLowerCase());
+    redraw();
+    try {
+      var cached = view.assessments.get(key);
+      if (!cached || (cached.finished && (row.reviewed || Date.now() - cached.finished > 60000))) {
+        cached = {request: postMcp('assess_token_risk', {address: args.address, chain_hint: args.chain_hint,
+          require_requested_network: true, verbose: true}, 'vetagent-landing-demo', 3)};
+        view.assessments.set(key, cached);
+      }
+      var value = await cached.request;
+      cached.finished = cached.finished || Date.now();
+      row.reviewed = true;
+      if (!riskBound(value, args) && view.assessments.get(key) === cached) { view.assessments.delete(key); }
+      row.risk = riskReceipt(value, args);
+    } catch (error) {
+      if (view.assessments.get(key) === cached) { view.assessments.delete(key); }
+      row.risk = '<p>Risk assessment unavailable. ' + esc(error.message) + '</p>';
+    } finally {
+      row.riskBusy = false;
+      if (view === listing && view.version === generation) { redraw(); }
+    }
+  }
+
+  async function checkMarket(view, row, separate) {
+    row.marketBusy = true;
+    row.offerAlternate = false;
+    var original = row.args;
+    var args = separate ? {...original, market_ref: {...original.market_ref, source: 'coingecko'}} : original;
+    var slot = separate ? 'alternate' : 'original';
+    var title = separate ? '<h4>Separate observation from CoinGecko</h4>' : '';
+    var confirmedOriginal = false;
+    if (separate) { row.alternateUsed = true; }
+    row[slot] = title + '<p>Checking the selected pool…</p>';
+    redraw();
+    try {
+      var value = await postMcp('get_token_liquidity', args, 'vetagent-landing-demo', 2);
+      var result = marketReceipt(value, args, separate ? null : row.originalTime);
+      row[slot] = title + result.html;
+      if (!separate) {
+        row.offerAlternate = !!result.offerAlternate && !row.alternateUsed;
+        confirmedOriginal = result.confirmed === true;
+        if (confirmedOriginal) { row.lastOriginal = result.html; }
+        if (Number.isFinite(result.time)) { row.originalTime = Math.max(result.time, row.originalTime || 0); }
+      }
+    } catch (error) { row[slot] = title + '<p>Market recheck unavailable. ' + esc(error.message) + '</p>'; }
+    finally {
+      if (!separate && !confirmedOriginal && row.lastOriginal) {
+        row.original += '<details><summary>Previous original-source observation</summary>' +
+          row.lastOriginal + '</details>';
+      }
+      row.marketBusy = false;
+      if (view === listing && view.version === generation) { redraw(); }
+    }
+  }
+
+  output.addEventListener('click', function (event) {
+    var control = event.target.closest('button[data-pool-action]');
+    if (!control || !listing || listing.version !== generation || control.dataset.list !== String(generation)) { return; }
+    var row = listing.states[Number(control.dataset.row)], action = control.dataset.poolAction;
+    if (!row || !row.args) { return; }
+    if (action === 'scope' && !row.riskBusy) { checkRisk(listing, row); }
+    if (!row.marketBusy && (action === 'recheck' ||
+        (action === 'alternate' && row.offerAlternate && !row.alternateUsed))) {
+      checkMarket(listing, row, action === 'alternate');
+    }
+  });
+
+  function invalidateRows() {
+    generation++;
+    listing = null;
+    output.innerHTML = '';
+    button.disabled = false;
+  }
+  ['chain', 'listing', 'active'].forEach(name => field(name).addEventListener('change', invalidateRows));
+  ['limit', 'min-liquidity', 'min-volume'].forEach(name => field(name).addEventListener('input', invalidateRows));
+
+  form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    invalidateRows();
+    var submittedGeneration = generation;
+    var args = {chain: field('chain').value, listing: field('listing').value, limit: Number(field('limit').value)};
+    var liquidity = field('min-liquidity').value.trim(), volume = field('min-volume').value.trim();
+    if (liquidity) { args.min_liquidity_usd = Number(liquidity); }
+    if (volume) { args.min_volume_24h_usd = Number(volume); }
+    if (field('active').checked) { args.require_activity_both_windows = true; }
+    if (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 50 ||
+        [liquidity, volume].some(function (value) { return value && (!Number.isFinite(Number(value)) || Number(value) < 0); })) {
+      output.innerHTML = '<p>Choose 1 to 50 pools and enter nonnegative filter amounts.</p>';
+      return;
+    }
+    button.disabled = true;
+    output.innerHTML = '<p>Checking pools on ' + esc(args.chain) + '…</p>' + submittedFilters(args);
+    try {
+      var value = await postMcp('find_new_hot_pools', args, 'vetagent-landing-demo', 1);
+      if (submittedGeneration !== generation) { return; }
+      listing = {value: value, requested: args, version: submittedGeneration, assessments: new Map(),
+        states: Array.isArray(value && value.pools) ? value.pools.slice(0, args.limit).map(function (pool) {
+          return {args: rowHandoff(pool, args.chain, value.network)};
+        }) : []};
+      showDiscovery(value, args);
+    }
+    catch (error) {
+      if (submittedGeneration !== generation) { return; }
+      listing = null;
+      output.innerHTML = '<p>Discovery failed on ' + esc(args.chain) + '. ' + esc(error.message) + '</p>' +
+        submittedFilters(args);
+    }
+    finally { if (submittedGeneration === generation) { button.disabled = false; } }
+  });
+"""
 _DISCOVERY_BODY = """
 <article style="overflow-wrap:anywhere">
 <h1>How to find trending Solana pools and check a token with MCP</h1>
 <p class="lede">Call <code>find_new_hot_pools</code> with the chain and
 <code>listing=trending</code> to get a shortlist. Each eligible row includes
 <code>assessment_args</code> for a separate token risk check.</p>
+%s
 <h2>Choose which pools to look at</h2>
 <p>The default <code>mixed</code> listing puts new pools before trending pools. A small
 limit can therefore return only new pools. Select <code>trending</code> to take the
@@ -646,8 +1130,8 @@ trending pools and sends the first row's token and network unchanged to
 leave those observations unknown. A trending entry cannot establish sustained funding
 or whether a holder can sell. <code>pool_id</code> identifies the discovered venue.
 The next call uses the token address in <code>assessment_args</code> and can select
-another pool. Verify <code>evidence.chain_searched</code> before using its answer for the
-requested network. Even when the network matches, the verdict alone cannot establish
+another pool. Verify the returned token address and <code>evidence.chain_searched</code>, and reject
+conflicting network metadata. Even when both match, the verdict alone cannot establish
 whether the discovered pool was tested. No sell test
 runs on Solana. If the verdict is <a href="/unknown">unknown</a>, keep
 automated action paused.</p>
@@ -657,7 +1141,15 @@ automated action paused.</p>
 that listed it. Check <code>market_selection</code> to see whether the provider could
 confirm the same pool on the recheck. The discovery row shows the listing provider's
 USD liquidity estimate. A matched recheck can return <code>unpriced</code> if VetAgent
-cannot price either reserve asset independently.</p>
+cannot price either reserve asset independently. In the list above, choose
+<strong>Recheck this pool</strong> to see its source, market retrieval time and
+available figures. If the original GeckoTerminal lookup is unavailable, you can
+request a separate CoinGecko observation for a compatible pool.</p>
+<p><strong>Check token risk and simulation scope</strong> runs a strict network
+assessment. It compares the listed pool with the pool actually named by the
+simulation provider. An exact identity match and reported simulation completion
+answer separate questions. The result cannot establish execution for a specific
+holder, amount or route.</p>
 <h2>Discovery fields</h2>
 <p>These tables use the same schema as the MCP server's <code>tools/list</code>.</p>
 <details><summary>Request fields</summary>%s</details>
@@ -668,7 +1160,7 @@ cannot price either reserve asset independently.</p>
 <p>See the <a href="/api">API integration guide</a> for client setup and
 <a href="/method">the assessment method</a> for the limits of the follow-up check.</p>
 </article>
-""" % (escape(_DISCOVERY_EXAMPLE), _discovery_fields(_DISCOVERY_TOOL["inputSchema"]),
+""" % (_DISCOVERY_FORM, escape(_DISCOVERY_EXAMPLE), _discovery_fields(_DISCOVERY_TOOL["inputSchema"]),
        _discovery_fields(_DISCOVERY_RESULT),
        _discovery_fields(_DISCOVERY_RESULT["properties"]["pools"]["items"]),
        escape(json.dumps({key: _DISCOVERY_TOOL[key] for key in
@@ -678,11 +1170,13 @@ DISCOVERY_HTML = _page(
     "/tools/find-new-hot-pools", "Find trending Solana pools with MCP - VetAgent",
     "Get a chain-scoped shortlist of trending pools, check listing coverage and pass a "
     "selected token to a separate risk assessment with a runnable Python example.",
-    _DISCOVERY_BODY,
+    _DISCOVERY_BODY + "<script>(function () {" + assessment_ui.MCP_BROWSER + assessment_ui.USD_FORMATTER
+    + "\n" + _DISCOVERY_SCRIPT + "\n})();</script>",
     """{"@context":"https://schema.org","@type":"TechArticle",
     "headline":"How to find trending Solana pools and check a token with MCP",
     "url":"https://vetagent.dev/tools/find-new-hot-pools",
-    "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"}}""")
+    "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"}}""",
+    extra_css=_DISCOVERY_CSS)
 
 # ------------------------------------------------------------------ /about
 

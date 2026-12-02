@@ -15,6 +15,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const front = page => page.split('<details')[0];
 async function render(value) {
   const b = boot(), saved = JSON.stringify(value);
+  b.select(''); // These general presentation checks exercise the unchanged Auto view.
   b.enter(value.address || '0x' + 'ab'.repeat(20));
   b.requests[0].resolve(response(value)); await tick();
   assert.equal(JSON.stringify(value), saved, 'rendering must not mutate the machine result');
@@ -56,7 +57,9 @@ function boot() {
   sandbox.window = sandbox;
   vm.runInNewContext(script, sandbox, {timeout: 1000});
   return {nodes, samples, requests,
-    enter(address) { nodes.addr.value = address; nodes.addr.fire('keydown', {key: 'Enter', preventDefault() {}}); },
+    enter(address) { nodes.addr.value = address;
+      if (surface === 'honeypot-check') nodes.check.fire('submit', {preventDefault() {}});
+      else nodes.addr.fire('keydown', {key: 'Enter', preventDefault() {}}); },
     select(value) { assert.ok(nodes.chain, 'native network selector is missing');
       nodes.chain.value = value; nodes.chain.fire('change'); },
     text() { return nodes.verdict.innerHTML; }};
@@ -339,13 +342,15 @@ const cases = {
   },
   async 'result uses submitted asset, chosen and returned scopes'() {
     const b = boot(); b.select('ethereum'); b.enter('0xsubmitted');
-    b.nodes.addr.value = '0xedited'; b.select('solana');
     b.requests[0].resolve(response(verdict('base'))); await tick();
     assert.match(b.text(), /0xsubmitted/); assert.doesNotMatch(b.text(), /0xedited|solana/);
     assert.match(b.text(), /Selected network:[\s\S]*ethereum/i);
     assert.match(b.text(), /Assessment network:[\s\S]*base/i);
     assert.match(b.text(), /unknown/); assert.match(b.text(), /Critical checks missing/);
     assert.match(b.text(), /Upstream unavailable/);
+    b.nodes.addr.value = '0xedited'; b.select('solana');
+    assert.equal(b.text(), '', 'changed inputs invalidate the preceding scope');
+    assert.equal(b.requests.length, 1, 'editing a form does not submit it');
   },
   async 'a foreign low rating names its network beside the rating and describes the lookup'() {
     const b = boot(); b.select('bsc'); b.enter('0xsubmitted');
@@ -356,9 +361,13 @@ const cases = {
       status: 'different', lookup: 'unconfirmed'};
     b.requests[0].resolve(response(v)); await tick();
     const shown = front(b.text()), header = shown.match(/class="vhead"[^>]*>([\s\S]*?)<\/div>/)[1];
-    assert.match(header, />low<[\s\S]*Risk on ethereum/i);
+    assert.match(header, /Not assessed on selected network/i);
+    assert.doesNotMatch(header, />low<|score|confidence|var\(--ok\)/i);
+    assert.match(shown, /Assessment network:[\s\S]*ethereum/i);
     assert.match(shown, /This result does not establish an assessment on the selected network/);
     assert.match(shown, /DexScreener could not confirm pools on bsc/i);
+    assert.match(b.text(), /Returned assessment on ethereum/);
+    assert.match(b.text().slice(shown.length), />low</);
   },
   async 'missing engine scope is not inferred from the selection or best pair'() {
     const b = boot(); b.select('ethereum'); b.enter('0xmissing');
@@ -438,27 +447,173 @@ async function checkStandalone() {
         status: 'different', lookup: 'empty'}};
     q.resolve(response(value)); await tick();
     const shown = front(b.text());
-    assert.ok(shown.includes('>' + level + '</span>'));
+    assert.match(shown, /Not assessed on selected network/);
+    assert.doesNotMatch(shown, /class="vlevel"[^>]*>(low|medium|high|unknown)<|score 42/);
     for (const text of ['Selected network: polygon', 'Assessment network: base',
-      'Risk on base', 'does not establish an assessment on the selected network',
+      'does not establish an assessment on the selected network',
       'DexScreener returned no pools for polygon.']) assert.ok(shown.includes(text), text);
-    assert.ok(shown.includes(value.recommendation), 'engine recommendation for ' + level);
+    const secondary = b.text().slice(shown.length);
+    assert.ok(secondary.includes('Returned assessment on base'));
+    assert.ok(secondary.includes('>' + level + '</span>'));
+    assert.ok(secondary.includes(value.recommendation), 'engine recommendation for ' + level);
     if (level === 'unknown') {
-      assert.ok(shown.includes('Keep automated actions paused'));
-      assert.ok(!shown.includes('score 42'));
+      assert.ok(secondary.includes('Keep automated actions paused'));
+      assert.ok(!secondary.includes('score 42'));
     } else {
-      assert.ok(shown.includes(value.recommendation) && shown.includes('score 42'));
+      assert.ok(secondary.includes('score 42'));
     }
   }
 }
 
+const networkCases = {
+  async 'explicit foreign results put every API level, signal and recommendation in its own secondary scope'() {
+    for (const level of ['low', 'medium', 'high', 'unknown']) {
+      const b = boot(); b.select('bsc'); b.enter('0xsubmitted');
+      const v = {...verdict('ethereum'), risk_level: level, risk_score: 42,
+        recommendation: 'Engine recommendation for ethereum only.',
+        network_selection: {requested_chain: 'bsc', returned_chain: 'ethereum',
+          status: 'different', lookup: 'unconfirmed'}};
+      const saved = JSON.stringify(v);
+      b.requests[0].resolve(response(v)); await tick();
+      const primary = front(b.text()), secondary = b.text().slice(primary.length);
+      assert.match(primary, /Not assessed on selected network/);
+      assert.match(primary, /Selected network: bsc/);
+      assert.match(primary, /Assessment network: ethereum/);
+      assert.match(primary, /Keep automated actions paused/);
+      assert.doesNotMatch(primary, /score|confidence|Upstream unavailable|Engine recommendation|var\(--ok\)|var\(--warn\)|var\(--crit\)/);
+      assert.match(secondary, /^<details[^>]*returned-assessment/);
+      assert.match(secondary, /<summary>Returned assessment on ethereum<\/summary>/);
+      assert.ok(secondary.includes('>' + level + '</span>'));
+      assert.ok(secondary.includes(v.signals[0].message));
+      assert.ok(secondary.includes(v.recommendation));
+      const original = secondary.match(/<pre>([\s\S]*?)<\/pre>/)[1]
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      assert.deepEqual(JSON.parse(original), v);
+      assert.equal(JSON.stringify(v), saved);
+      assert.equal(b.requests.length, 1);
+    }
+  },
+  async 'missing, unsupported and conflicting scope cannot borrow a chain from a pool or loose echo'() {
+    const bad = [
+      verdict(null),
+      {...verdict(null), evidence: {best_pair: {chain: 'bsc'}}},
+      {...verdict(null), network_selection: {returned_chain: 'bsc'}},
+      {...verdict(null), network_selection: {requested_chain: 'bsc', returned_chain: 'bsc', status: 'matched', lookup: 'found'}},
+      verdict('BSC'), verdict(' bsc '), verdict('unsupported'),
+      {...verdict('bsc'), network_selection: {requested_chain: 'bsc', returned_chain: 'ethereum', status: 'matched', lookup: 'found'}},
+      {...verdict('ethereum'), network_selection: {requested_chain: 'bsc', returned_chain: 'bsc', status: 'matched', lookup: 'found'}},
+      {...verdict('bsc'), network_selection: {requested_chain: 'ethereum', returned_chain: 'bsc', status: 'matched', lookup: 'found'}},
+      {...verdict('bsc'), network_selection: {requested_chain: 'bsc', returned_chain: 'bsc', status: 'unresolved', lookup: 'unconfirmed'}},
+      {...verdict('bsc'), network_selection: 'bsc'},
+      {...verdict('bsc'), network_selection: []},
+      {...verdict('bsc'), network_selection: null},
+      {...verdict('bsc'), network_selection: {}},
+    ];
+    for (const value of bad) {
+      value.risk_level = 'low'; value.risk_score = 0;
+      const b = boot(); b.select('bsc'); b.enter('0xunconfirmed');
+      b.requests[0].resolve(response(value)); await tick();
+      const primary = front(b.text());
+      assert.match(primary, /Not assessed on selected network/, JSON.stringify(value));
+      assert.doesNotMatch(primary, />low<|score|confidence|var\(--ok\)/);
+      assert.match(b.text().slice(primary.length), /Returned assessment \(network unconfirmed\)/);
+      assert.equal(b.requests.length, 1);
+    }
+  },
+  async 'explicit matching scopes and Auto retain the original primary verdict on both pages'() {
+    for (const chain of ['', 'ethereum']) {
+      for (const selection of [undefined, {requested_chain: 'ethereum', returned_chain: 'ethereum', status: 'matched', lookup: 'found'}]) {
+        const value = {...verdict('ethereum'), risk_level: 'low', risk_score: 7};
+        if (selection) value.network_selection = selection;
+        const b = boot(); b.select(chain); b.enter('0xmatched');
+        b.requests[0].resolve(response(value)); await tick();
+        assert.match(front(b.text()), /class="vlevel"[^>]*>low<|class="vlevel"[^>]*style="[^"]*"[^>]*>low</);
+        assert.match(front(b.text()), /score 7\/100/);
+        assert.doesNotMatch(b.text(), /Not assessed on selected network|returned-assessment/);
+        assert.equal(b.requests.length, 1);
+      }
+    }
+  },
+  async 'an unresolved search retains a consistent requested-network reason without promoting its returned rating'() {
+    for (const [lookup, reason] of [
+      ['incompatible_address', 'The address format does not match solana.'],
+      ['empty', 'DexScreener returned no pools for solana.'],
+      ['unconfirmed', 'DexScreener could not confirm pools on solana.'],
+    ]) {
+      const value = {...verdict(null), risk_level: 'low',
+        network_selection: {requested_chain: 'solana', status: 'unresolved', lookup}};
+      const b = boot(); b.select('solana'); b.enter('0xunresolved');
+      b.requests[0].resolve(response(value)); await tick();
+      const primary = front(b.text());
+      assert.ok(primary.includes(reason), reason);
+      assert.match(primary, /Not assessed on selected network/);
+      assert.match(primary, /Assessment network: Not reported/);
+      assert.doesNotMatch(primary, />low<|score|confidence|var\(--ok\)/);
+      assert.match(b.text().slice(primary.length), /Returned assessment \(network unconfirmed\)/);
+      assert.equal(b.requests.length, 1);
+    }
+    for (const [searched, selection] of [
+      [null, {requested_chain: 'bsc', status: 'unresolved', lookup: 'incompatible_address'}],
+      [null, {requested_chain: 'solana', returned_chain: 'ethereum', status: 'unresolved', lookup: 'incompatible_address'}],
+      ['solana', {requested_chain: 'solana', status: 'unresolved', lookup: 'incompatible_address'}],
+    ]) {
+      const b = boot(); b.select('solana'); b.enter('0xconflicting');
+      b.requests[0].resolve(response({...verdict(searched), risk_level: 'low', network_selection: selection})); await tick();
+      assert.match(front(b.text()), /Not assessed on selected network/);
+      assert.doesNotMatch(front(b.text()), /The address format does not match/);
+    }
+  },
+  async 'a named market contradicting the search scope demotes explicit results even with matched metadata'() {
+    for (const selected of [undefined, {requested_chain: 'ethereum', returned_chain: 'ethereum', status: 'matched', lookup: 'found'}]) {
+      for (const level of ['low', 'medium', 'high', 'unknown']) {
+        const value = {...verdict('ethereum'), risk_level: level, risk_score: 42};
+        value.evidence.best_pair = {chain: 'base', liquidity_usd: 12345};
+        if (selected) value.network_selection = selected;
+        const saved = JSON.stringify(value);
+        const b = boot(); b.select('ethereum'); b.enter('0xconflicting-market');
+        b.requests[0].resolve(response(value)); await tick();
+        const primary = front(b.text()), secondary = b.text().slice(primary.length);
+        assert.match(primary, /Not assessed on selected network/);
+        assert.match(primary, /Assessment network: Not confirmed \(conflicting network metadata\)/);
+        assert.doesNotMatch(primary, /score|confidence|>low<|>medium<|>high<|>unknown<|var\(--ok\)/);
+        assert.match(secondary, /Returned assessment \(network unconfirmed\)/);
+        assert.ok(secondary.includes('>' + level + '</span>'));
+        assert.equal(JSON.stringify(value), saved);
+        assert.equal(b.requests.length, 1);
+      }
+    }
+  },
+  async 'missing market metadata does not veto matching searches and Auto keeps its existing view of a conflict'() {
+    for (const market of [undefined, {}, {liquidity_usd: 12345}, {chain: 'ethereum'}]) {
+      for (const chain of ['', 'ethereum']) {
+        const value = {...verdict('ethereum'), risk_level: 'low', risk_score: 7};
+        if (market) value.evidence.best_pair = market;
+        const b = boot(); b.select(chain); b.enter('0xnormal-market');
+        b.requests[0].resolve(response(value)); await tick();
+        assert.match(front(b.text()), />low</);
+        assert.match(front(b.text()), /score 7\/100/);
+        assert.doesNotMatch(b.text(), /Not assessed on selected network|returned-assessment/);
+      }
+    }
+    const value = {...verdict('ethereum'), risk_level: 'low', risk_score: 7,
+      network_selection: {requested_chain: 'ethereum', returned_chain: 'ethereum', status: 'matched', lookup: 'found'}};
+    value.evidence.best_pair = {chain: 'base'};
+    const b = boot(); b.select(''); b.enter('0xauto-conflict');
+    b.requests[0].resolve(response(value)); await tick();
+    assert.match(front(b.text()), />low</);
+    assert.doesNotMatch(b.text(), /Not assessed on selected network|returned-assessment/);
+  },
+};
+
 (async () => {
-  if (surface === 'honeypot-check') { await checkStandalone(); return; }
+  const active = surface === 'honeypot-check'
+    ? {'checker preserves recorded responses and all four returned levels': checkStandalone, ...networkCases}
+    : {...cases, ...networkCases};
   let failed = 0;
-  for (const [name, test] of Object.entries(cases)) {
+  for (const [name, test] of Object.entries(active)) {
     try { await test(); console.log('PASS ' + name); }
     catch (e) { failed++; console.log('FAIL ' + name + ': ' + e.message); }
   }
-  console.log(`${Object.keys(cases).length - failed} passed, ${failed} failed`);
+  console.log(`${Object.keys(active).length - failed} passed, ${failed} failed`);
   process.exitCode = failed ? 1 : 0;
 })();
