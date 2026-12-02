@@ -31,8 +31,8 @@
 | Correctness | false positive rate (healthy rated high) | 5.0 | 5 | 1.9% |
 | Correctness | false-block rate (liquid healthy rated medium or high) | 2.0 | 5 | 13.0% (20 of 154) |
 | Correctness | unknown rate (benchmark, cached upstreams) | 2.0 | 5 | 20.7% |
-| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 95.0% of 1027, 2026-11-23 to 2026-11-30 |
-| Correctness | production guards observed live | 5.0 | 5 | 429 after 61 calls; batch of 11 -> HTTP 400; service 74ed30d on 2026-11-30 |
+| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 95.4% of 1199, 2026-11-25 to 2026-12-02 |
+| Correctness | production guards observed live | 5.0 | 5 | 429 after 63 calls; batch of 11 -> HTTP 400; service 88fb4d8 on 2026-12-02 |
 | Coverage | risk dimensions covered, per advertised chain | 10.8 | 20 | 39 / 72 chain-dimension cells |
 | Credibility | recall is measurable | 10.0 | 10 | dead samples: 30 (need ≥20) |
 | Credibility | days of snapshots | 5.0 | 10 | 90 of 180 days |
