@@ -1,28 +1,31 @@
 {
- "window_start": "2026-11-23T19:43:37Z",
- "window_end": "2026-11-30T19:43:37Z",
+ "window_start": "2026-11-25T03:33:19Z",
+ "window_end": "2026-12-02T03:33:19Z",
  "counts": {
-  "low": 21,
+  "low": 23,
   "medium": 11,
-  "high": 19,
-  "unknown": 976
+  "high": 21,
+  "unknown": 1144
  },
  "excluded_clients": [
   "vetagent-ci-smoke"
  ],
  "unknown_why": {
-  "coverage|sellability:no record": 904,
+  "coverage|sellability:no record": 1067,
   "coverage|sellability:simulation failed": 54,
-  "coverage|sellability:chain not covered": 10,
-  "coverage|liquidity:unpriced|sellability:no record": 5,
+  "coverage|sellability:chain not covered": 9,
+  "coverage|liquidity:unpriced|sellability:no record": 8,
+  "mixed|liquidity:dexscreener 429|sellability:no record": 2,
   "coverage|liquidity:traded no depth|sellability:no record": 1,
-  "mixed|sellability:chain not covered+rugcheck 400": 1,
-  "mixed|liquidity:dexscreener 429|sellability:no record": 1
+  "coverage|liquidity:other|sellability:other": 1,
+  "infrastructure|sellability:failed": 1,
+  "mixed|sellability:chain not covered+rugcheck 400": 1
  },
  "high_why": {
   "driver=liquidity|sellability:no record": 7,
   "driver=drained|sellability:no record": 7,
-  "driver=impersonation|sellability:no record": 4,
-  "driver=honeypot": 1
+  "driver=impersonation|sellability:no record": 5,
+  "driver=honeypot": 1,
+  "driver=impersonation": 1
  }
 }
