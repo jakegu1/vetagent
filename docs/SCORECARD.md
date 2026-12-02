@@ -10,7 +10,7 @@
 |---|---|---|
 | Correctness | 20.0 | 30 |
 | Coverage | 10.8 | 20 |
-| Credibility | 15.0 | 20 |
+| Credibility | 15.1 | 20 |
 | Distribution | 3.3 ⚠️ | 15 |
 | Demand | 0.0 | 15 |
 
@@ -35,7 +35,7 @@
 | Correctness | production guards observed live | 5.0 | 5 | 429 after 63 calls; batch of 11 -> HTTP 400; service 88fb4d8 on 2026-12-02 |
 | Coverage | risk dimensions covered, per advertised chain | 10.8 | 20 | 39 / 72 chain-dimension cells |
 | Credibility | recall is measurable | 10.0 | 10 | dead samples: 30 (need ≥20) |
-| Credibility | days of snapshots | 5.0 | 10 | 90 of 180 days |
+| Credibility | days of snapshots | 5.1 | 10 | 91 of 180 days |
 | Distribution | channels listed on | 3.3 | 10 | 4 / 12 |
 | Distribution | external callers | — | 5 | not measured (needs CLOUDFLARE_API_TOKEN, see bench/usage.py) |
 | Demand | paying users | 0.0 | 10 | 0 |
