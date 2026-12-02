@@ -16,6 +16,7 @@ Lifecycle:
 
 import contextvars
 import json
+import math
 
 import risk  # reuse the pure-Python risk engine (risk.py)
 import liquidity_comparison
@@ -134,13 +135,52 @@ _COMPARISON_SCHEMA = {
 _TRADE_ACTIVITY_SCHEMA = {
     "type": "object",
     "description": "Buys plus sells for this pool in the last hour and the five hours "
-                   "before it, as of the listing observation. Omitted when the provider's "
-                   "counts are missing or inconsistent.",
+                   "before it, as of the listing observation. Can be reported for a verified "
+                   "market without a USD estimate. Omitted when the provider's counts are missing or inconsistent.",
     "properties": {
         "trades_last_1h": {"type": "integer", "minimum": 0},
         "trades_prior_5h": {"type": "integer", "minimum": 0},
     },
     "required": ["trades_last_1h", "trades_prior_5h"],
+}
+
+_TARGET_TOKEN_TRADES_SCHEMA = {
+    "type": "object",
+    "description": "Provider-reported buys and sells of the requested token in this market, "
+                   "in the last hour and preceding five hours at the source observation. "
+                   "Reported trades cannot verify a sale from a particular wallet.",
+    "properties": {
+        "buys_last_1h": {"type": "integer", "minimum": 0},
+        "sells_last_1h": {"type": "integer", "minimum": 0},
+        "buys_prior_5h": {"type": "integer", "minimum": 0},
+        "sells_prior_5h": {"type": "integer", "minimum": 0},
+    },
+    "required": ["buys_last_1h", "sells_last_1h", "buys_prior_5h", "sells_prior_5h"],
+}
+
+_COMPARISON_MARKET_SCHEMA = {
+    "type": "object",
+    "required": ["role", "price_usd", "liquidity_usd", "market_retrieved_at"],
+    "oneOf": [{"required": ["pool_id"]}, {"required": ["market_id"]}],
+    "properties": {
+        "role": {"enum": ["current", "other"]},
+        "pool_id": {"type": "string", "description": "Complete validated pool ID."},
+        "market_id": {**_DEXSCREENER_MARKET_ID,
+                      "description": "Full DexScreener Ethereum Curve or Balancer market reference."},
+        "dex": {"type": "string", "description": "The reported trading venue, when known."},
+        "paired_asset": {"type": "object", "required": ["address"], "properties": {
+            "address": {"type": "string"}, "symbol": {"type": "string"},
+        }},
+        "price_usd": {"type": ["number", "null"], "description": "USD price for the queried token."},
+        "liquidity_usd": {"type": "number", "exclusiveMinimum": 0,
+                          "description": "Accepted USD estimate, rounded to six significant digits."},
+        "liquidity_reserve_check": {"const": "not_checkable"},
+        "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+        "target_token_trades": _TARGET_TOKEN_TRADES_SCHEMA,
+        "market_retrieved_at": {"type": ["string", "null"],
+                                "description": "VetAgent retrieval time for this row's own listing."},
+        "served_stale": {"const": True, "description": "This row came from stale cached fallback."},
+    },
 }
 
 _MARKET_COMPARISON_SCHEMA = {
@@ -150,35 +190,34 @@ _MARKET_COMPARISON_SCHEMA = {
     "required": ["status"],
     "properties": {
         "status": {"enum": ["available", "unavailable"]},
-        "reason": {"enum": ["no_usable_market", "current_identity_unconfirmed"]},
+        "reason": {"enum": ["no_usable_market", "current_identity_unconfirmed", "direct_pool_lookup"]},
         "chain": {"type": "string"},
         "source": {"type": "string"},
         "eligible_other_markets": {"type": "integer", "minimum": 0},
         "shown_other_markets": {"type": "integer", "minimum": 0, "maximum": 2},
         "markets": {
             "type": "array", "minItems": 1, "maxItems": 3,
+            "items": _COMPARISON_MARKET_SCHEMA,
+        },
+    },
+}
+
+_MARKET_ALTERNATIVES_SCHEMA = {
+    "type": "object",
+    "description": "Eligible alternatives from a complete lookup of the requested source. "
+                   "The requested market remains unobserved and no alternative is selected.",
+    "required": ["status", "chain", "source", "eligible_markets", "shown_markets", "markets"],
+    "properties": {
+        "status": {"const": "available"},
+        "chain": {"type": "string"},
+        "source": {"type": "string"},
+        "eligible_markets": {"type": "integer", "minimum": 0},
+        "shown_markets": {"type": "integer", "minimum": 0, "maximum": 2},
+        "markets": {
+            "type": "array", "maxItems": 2,
             "items": {
-                "type": "object",
-                "required": ["role", "price_usd", "liquidity_usd", "market_retrieved_at"],
-                "oneOf": [{"required": ["pool_id"]}, {"required": ["market_id"]}],
-                "properties": {
-                    "role": {"enum": ["current", "other"]},
-                    "pool_id": {"type": "string", "description": "Complete validated pool ID."},
-                    "market_id": {**_DEXSCREENER_MARKET_ID,
-                                  "description": "Full DexScreener Ethereum Curve or Balancer market reference."},
-                    "dex": {"type": "string", "description": "The reported trading venue, when known."},
-                    "paired_asset": {"type": "object", "required": ["address"], "properties": {
-                        "address": {"type": "string"}, "symbol": {"type": "string"},
-                    }},
-                    "price_usd": {"type": ["number", "null"], "description": "USD price for the queried token."},
-                    "liquidity_usd": {"type": "number", "exclusiveMinimum": 0,
-                                      "description": "Accepted USD estimate, rounded to six significant digits."},
-                    "liquidity_reserve_check": {"const": "not_checkable"},
-                    "trade_activity": _TRADE_ACTIVITY_SCHEMA,
-                    "market_retrieved_at": {"type": ["string", "null"],
-                                            "description": "VetAgent retrieval time for this row's own listing."},
-                    "served_stale": {"const": True, "description": "This row came from stale cached fallback."},
-                },
+                **_COMPARISON_MARKET_SCHEMA,
+                "properties": {**_COMPARISON_MARKET_SCHEMA["properties"], "role": {"const": "other"}},
             },
         },
     },
@@ -434,7 +473,9 @@ TOOLS = [
             "A compatible chain_hint is a network preference. If the initial market listing "
             "contains only other networks, VetAgent checks the preferred network first. "
             "When a different market is used, network_selection and the recommendation "
-            "identify the scope of the rating. That rating does not cover the requested network.\n"
+            "identify the scope of the rating. That rating does not cover the requested network. "
+            "Set require_requested_network=true with a supported chain_hint to receive a tool error "
+            "when that network cannot be confirmed.\n"
             "No sell simulation runs on Solana, nor on the four other EVM chains accepted "
             "as a chain_hint (polygon, arbitrum, optimism, avalanche): nothing there tests "
             "whether a holder can sell, so the answer comes back 'unknown' rather than "
@@ -474,6 +515,8 @@ TOOLS = [
                                               "the most depth -- and names it."},
                 "verbose": {"type": "boolean", "default": False,
                             "description": "Return full upstream evidence. Off by default to save tokens."},
+                "require_requested_network": {"type": "boolean", "default": False,
+                                              "description": "Require verified evidence for chain_hint."},
             },
             "required": ["address"],
         },
@@ -488,12 +531,19 @@ TOOLS = [
             "Liquidity snapshot for a token's primary trading pair: price, 24h volume, "
             "pair count and the chains it trades on. Optional trade_activity reports buys plus sells "
             "in the last hour and the preceding five hours from that selected pool's raw integer counts. "
+            "Optional target_token_trades splits each window into buys and sells of the requested token "
+            "when the market and token sides can be verified. Reported trades cannot verify your own sale. "
             "Missing counts are omitted; observed zeros remain zero.\n"
             "Set include_other_markets to true to show the current market and up to two more "
             "qualified markets from the same provider and returned network, with no additional upstream request. "
             "Eligible counts refer to the fetched listings. Missing identities or estimates may make comparison unavailable.\n"
             "To recheck a particular market, pass market_ref with its chain, source and complete ID. "
             "Only the requested provider's listing can confirm it. An unavailable selection carries a reason.\n"
+            "Alternatively paste a full HTTPS DEX Screener pool link as address to read the linked pool directly. "
+            "pool_link_context names both tokens; address, price and directional trades describe the base token. "
+            "Other markets are outside this single-pool lookup. After a confirmed DEX Screener rate limit, "
+            "a coingecko_retry_pool_id can be used with an explicit CoinGecko market_ref to check that "
+            "complete linked address. Lower-case Solana page aliases require a previously verified identity.\n"
             "Set include_known_address_balances to true to read the selected pool and canonical "
             "zero/dead addresses at one verified block on Ethereum, BSC or Base. Percentages use "
             "the token's totalSupply at that block. Partial results identify missing reads. "
@@ -524,7 +574,7 @@ TOOLS = [
             "never asserts that reserves, prices or an exit trade were independently verified. "
             "'unavailable' means the upstream request failed, which does NOT mean the "
             "token has no liquidity. 'not_found' means no trading pair exists for this "
-            "address at all. 'unpriced' means pairs exist but no source has costed them, "
+            "address at all. 'unpriced' means pairs exist but no usable USD estimate is available, "
             "so liquidity_usd is null and the depth is unknown -- this is NOT a report of "
             "zero liquidity. 'drained' means the USD liquidity estimates for the returned market "
             "scope are zero, including estimates capped by reserve evidence. A drained result "
@@ -534,7 +584,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "address": {"type": "string", "description": "Token contract address"},
+                "address": {"type": "string", "description": "Token contract address or full HTTPS DEX Screener pool link."},
                 "chain_hint": {"type": "string",
                                "description": "Optional network preference; inspect network_selection if returned."},
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
@@ -562,12 +612,21 @@ TOOLS = [
                     "type": "string",
                     "description": "Optional complete validated selected-pool ID on ok results: "
                                    "20-byte/32-byte EVM hex or 32-byte Solana base58, preserving case. "
-                                   "Also included on an identified single-pool drained result. "
+                                   "Also included on an identified single-pool drained result or matched market without a USD estimate. "
                                    "Omitted for invalid or conflicting identity. Old truncated display IDs "
                                    "cannot establish exact cross-response identity. No sell simulation runs."},
                 "best_pair_market_id": _DEXSCREENER_MARKET_ID,
                 "trade_activity": _TRADE_ACTIVITY_SCHEMA,
+                "target_token_trades": _TARGET_TOKEN_TRADES_SCHEMA,
+                "pool_link_context": {
+                    "type": "object", "description": "Verified base and quote token identities for a pasted pool link.",
+                    "required": ["base_address", "quote_address", "base_symbol", "quote_symbol", "target_side"],
+                    "properties": {"base_address": {"type": "string"}, "quote_address": {"type": "string"},
+                                   "base_symbol": {"type": "string"}, "quote_symbol": {"type": "string"},
+                                   "target_side": {"enum": ["base"]}},
+                },
                 "market_comparison": _MARKET_COMPARISON_SCHEMA,
+                "market_alternatives": _MARKET_ALTERNATIVES_SCHEMA,
                 "market_selection": {
                     "type": "object", "required": ["status", "requested"],
                     "properties": {
@@ -575,12 +634,20 @@ TOOLS = [
                         "requested": _MARKET_REF_SCHEMA,
                         "reason": {"enum": ["market_not_observed", "source_unavailable",
                                             "source_changed", "identity_unconfirmed"]},
+                        "upstream_http_status": {"const": 429,
+                            "description": "The DEX Screener pool-link request received HTTP 429."},
+                        "coingecko_retry_pool_id": {"type": "string",
+                            "description": "An exact linked pool address eligible for an explicit CoinGecko lookup."},
                     },
                 },
                 "known_address_balances": _KNOWN_ADDRESS_BALANCES,
                 "comparison_context": _COMPARISON_CONTEXT_SCHEMA,
                 "comparison": _COMPARISON_SCHEMA,
                 "liquidity_usd": {"type": ["number", "null"]},
+                "unpriced_reason": {
+                    "type": "string", "enum": ["no_independently_priced_reserve"],
+                    "description": "The requested market matched. The provider reported a USD estimate, "
+                                   "but VetAgent cannot price either reserve asset independently."},
                 "liquidity_reserve_check": {
                     "type": "string", "enum": ["not_checkable"],
                     "description": "The positive upstream estimate was retained, but its "
@@ -617,7 +684,8 @@ TOOLS = [
             "For active-pool queries, use listing=trending to select only the original trending "
             "listing before the limit. The default mixed view puts new pools first. Inspect "
             "pool_age_days, current liquidity and volume; trending, age and one liquidity "
-            "observation do not establish sustained funding, exit availability or safety.\n"
+            "observation do not establish sustained funding, exit availability or safety. "
+            "Optional USD minimums and activity in both windows filter observed rows before the limit.\n"
             "Discovery only. New pools carry inherently high risk and appearing here is NOT "
             "a safety endorsement. Pass assessment_args unchanged to assess_token_risk when "
             "present; when absent, do not guess an address or chain. This preserves a chain "
@@ -638,6 +706,12 @@ TOOLS = [
                 "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
                 "listing": {"type": "string", "enum": ["mixed", "trending"], "default": "mixed",
                             "description": "mixed scans new then trending; trending scans only that listing."},
+                "min_liquidity_usd": {"type": "number", "minimum": 0,
+                                      "description": "Minimum observed USD liquidity, inclusive."},
+                "min_volume_24h_usd": {"type": "number", "minimum": 0,
+                                       "description": "Minimum observed 24-hour USD volume, inclusive."},
+                "require_activity_both_windows": {"type": "boolean", "default": False,
+                                                  "description": "Require trades in the last hour and preceding five hours."},
             },
         },
         "annotations": {"readOnlyHint": True, "openWorldHint": True,
@@ -678,6 +752,8 @@ TOOLS = [
                         "How many distinct pools were examined before the limit was "
                         "applied. Always >= count.",
                 },
+                "matched_count": {"type": "integer", "minimum": 0,
+                                  "description": "Observed pools meeting the supplied filters before the limit."},
                 "sources_ok": {
                     "type": "array",
                     "items": {"type": "string", "enum": ["new", "trending"]},
@@ -745,7 +821,9 @@ TOOLS = [
                             },
                             "kind": {"type": "string", "enum": ["new", "trending"]},
                             "price_usd": {"type": ["number", "null"]},
-                            "liquidity_usd": {"type": ["number", "null"]},
+                            "liquidity_usd": {"type": ["number", "null"],
+                                              "description": "USD liquidity estimate from the provider's listing. "
+                                                             "A recheck of this pool may return unpriced."},
                             "volume_24h_usd": {"type": ["number", "null"]},
                             "trade_activity": _TRADE_ACTIVITY_SCHEMA,
                             "pool_age_days": {"type": ["integer", "null"]},
@@ -890,6 +968,60 @@ async def handle_mcp_request(body):
     return _error(req_id, METHOD_NOT_FOUND, "Method not found: %s" % method)
 
 
+def _assessment_scope_error(error):
+    return isinstance(error, getattr(risk, "AssessmentScopeError", ()))
+
+
+async def _assess_request(address, hints, verbose, require_requested_network=False):
+    if type(address) is not str:
+        raise ValueError("address must be a token address string.")
+    if type(require_requested_network) is not bool:
+        raise ValueError("require_requested_network must be a boolean.")
+    chain_hint, requested = None, ""
+    for hint in hints:
+        if hint is None:
+            continue
+        if type(hint) is not str:
+            raise ValueError("chain_hint must be a network name string.")
+        canonical = risk._canonical_chain(hint)
+        if not canonical:
+            continue
+        if requested and canonical != requested:
+            raise ValueError("Conflicting assessment network values.")
+        if not requested:
+            chain_hint, requested = hint, canonical
+    if require_requested_network:
+        if requested not in risk._KNOWN_CHAINS:
+            raise ValueError("require_requested_network needs an explicit supported chain_hint.")
+        return await risk.assess(address, chain_hint, verbose, require_requested_network=True)
+    return await risk.assess(address, chain_hint, verbose)
+
+
+_DISCOVERY_AMOUNTS = ("min_liquidity_usd", "min_volume_24h_usd")
+_DISCOVERY_ACTIVITY = "require_activity_both_windows"
+
+
+def _discovery_options(args):
+    options = {}
+    for name in _DISCOVERY_AMOUNTS:
+        if name not in args:
+            continue
+        amount = args[name]
+        try:
+            valid = type(amount) in (int, float) and amount >= 0 and math.isfinite(amount)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError(f"{name} must be a finite nonnegative number.")
+        options[name] = amount
+    if _DISCOVERY_ACTIVITY in args:
+        activity = args[_DISCOVERY_ACTIVITY]
+        if type(activity) is not bool:
+            raise ValueError(f"{_DISCOVERY_ACTIVITY} must be a boolean.")
+        options[_DISCOVERY_ACTIVITY] = activity
+    return options
+
+
 async def _call_tool(req_id, params):
     name = params.get("name")
     args = params.get("arguments") or {}
@@ -898,9 +1030,13 @@ async def _call_tool(req_id, params):
 
     try:
         if name == "assess_token_risk":
-            result = await risk.assess(args.get("address", ""),
-                                       args.get("chain_hint"),
-                                       _as_bool(args.get("verbose", False)))
+            hint = args.get("chain_hint")
+            # Only REST documents chain as an alias. A second explicit value may
+            # conflict, but a lone extra field must not replace MCP's default scope.
+            hints = (hint, args.get("chain")) if hint else (hint,)
+            result = await _assess_request(
+                args.get("address", ""), hints, _as_bool(args.get("verbose", False)),
+                args.get("require_requested_network", False))
         elif name == "get_token_liquidity":
             context = liquidity_comparison.validate_context(args.get("comparison_context", []))
             options = ({"include_known_address_balances": True}
@@ -914,16 +1050,18 @@ async def _call_tool(req_id, params):
             result = await risk.liquidity(args.get("address", ""), args.get("chain_hint"), **options)
             result = liquidity_comparison.with_context(result, context, requested="comparison_context" in args)
         elif name == "find_new_hot_pools":
+            positional = (args.get("chain", "solana"), args.get("limit", 10))
             if "listing" in args:
-                result = await risk.new_pools(args.get("chain", "solana"), args.get("limit", 10), args["listing"])
-            else:
-                result = await risk.new_pools(args.get("chain", "solana"), args.get("limit", 10))
+                positional += (args["listing"],)
+            result = await risk.new_pools(*positional, **_discovery_options(args))
         else:
             return _error(req_id, INVALID_PARAMS, "Unknown tool: %s" % name)
     except ValueError as e:
-        # Bad input: return it as a tool error so the calling model sees it and self-corrects
-        return _ok(req_id, {"isError": True,
-                            "content": [{"type": "text", "text": str(e)}]})
+        # Tool errors let the calling model correct input or handle a refused scope.
+        message = str(e)
+        if _assessment_scope_error(e):
+            message = "assessment_scope_unconfirmed: " + message
+        return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
     except Exception as e:  # noqa: BLE001
         return _ok(req_id, {"isError": True,
                             "content": [{"type": "text",

@@ -5,8 +5,8 @@ def script_for(client, *, include_unknown_recommendation=False):
     # The homepage has its own registered presentation of unknown. The checker
     # also shows the engine's recommendation alongside the actionable gap summary.
     hide_recommendation = "!v.recommendation" if include_unknown_recommendation else "v.risk_level === 'unknown'"
-    return (_SCRIPT.replace("__MCP_CLIENT__", client)
-            .replace("__HIDE_RECOMMENDATION__", hide_recommendation))
+    return MCP_BROWSER + (_SCRIPT.replace("__MCP_CLIENT__", client)
+                          .replace("__HIDE_RECOMMENDATION__", hide_recommendation))
 
 
 def render_landing(template, client):
@@ -14,16 +14,81 @@ def render_landing(template, client):
             .replace("/* USD_FORMATTER */", USD_FORMATTER))
 
 
-_SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'var(--crit)', unknown: 'var(--dim)'};
-  var DOT = {ok: 'var(--ok)', info: 'var(--dim)', warn: 'var(--warn)',
-             critical: 'var(--crit)', fatal: 'var(--crit)'};
-
+MCP_BROWSER = r"""
   function esc(s) {
     return String(s === undefined || s === null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  function retrySeconds(value) {
+    return typeof value === 'string' && /^[1-9][0-9]{0,3}$/.test(value) &&
+      Number(value) <= 3600 ? Number(value) : null;
+  }
+
+  async function postMcp(name, args, client, id) {
+    // Attribute our own page requests consistently with the server-side classifier.
+    var response;
+    try {
+      response = await fetch('https://vetagent.dev/mcp', {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-MCP-Client': client},
+        body: JSON.stringify({jsonrpc: '2.0', id: id, method: 'tools/call',
+          params: {name: name, arguments: args}})
+      });
+    } catch (error) {
+      if (error.name !== 'TypeError') { throw error; }
+      throw Error('Could not reach the service. Check your connection, then retry.');
+    }
+    var reply;
+    try { reply = await response.json(); }
+    catch (error) {
+      if (response.ok !== false) { throw Error('The service returned an unreadable response. Retry once.'); }
+    }
+    if (response.status === 429) {
+      var seconds = retrySeconds(response.headers && response.headers.get('Retry-After'));
+      var rpc = reply && reply.error;
+      if (!seconds && rpc && rpc.code === -32000 && typeof rpc.message === 'string') {
+        var reported = /^Rate limit exceeded: retry after ([0-9]+) seconds$/.exec(rpc.message);
+        if (reported) { seconds = retrySeconds(reported[1]); }
+      }
+      throw Error('Rate limit reached (HTTP 429). ' + (seconds ?
+        'Wait ' + seconds + ' seconds, then retry once.' : 'Wait before retrying.'));
+    }
+    if (response.ok === false) {
+      throw Error('The service returned HTTP ' + response.status + '. ' +
+        (response.status >= 500 ? 'Retry once after a short wait.' : 'Review your input before retrying.'));
+    }
+    if (reply && reply.error) { throw Error(reply.error.message || 'The service refused this request.'); }
+    var result = reply && reply.result || {};
+    var content = (result.content || [])[0];
+    if (result.isError) { throw Error(content && content.text || 'The tool refused this request.'); }
+    if (result.structuredContent) { return result.structuredContent; }
+    try { return JSON.parse(content.text); }
+    catch (error) { throw Error('The tool returned an unreadable response. Retry once.'); }
+  }
+"""
+
+
+_SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'var(--crit)', unknown: 'var(--dim)'};
+  var DOT = {ok: 'var(--ok)', info: 'var(--dim)', warn: 'var(--warn)',
+             critical: 'var(--crit)', fatal: 'var(--crit)'};
+  var formAssessmentScope;
+
   function show(html) { out.innerHTML = html; out.classList.add('show'); }
+
+  function assessmentScope(address, chain) {
+    if (/^0x[0-9a-fA-F]{40}$/.test(address)) { address = address.toLowerCase(); }
+    return JSON.stringify([address, chain]);
+  }
+
+  function invalidateAssessmentInput() {
+    var scope = assessmentScope(input.value.trim(), selectedNetwork());
+    if (scope === formAssessmentScope) { return false; }
+    formAssessmentScope = scope;
+    ++latestRequest;
+    btn.disabled = false;
+    out.innerHTML = '';
+    return true;
+  }
 
   function checkName(dimension) {
     var names = {sellability: 'Sellability', liquidity: 'Liquidity estimate',
@@ -151,10 +216,38 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     }[selection.lookup] || '';
   }
 
+  function assessmentNetwork(value, requested) {
+    var reported = (value.evidence || {}).chain_searched;
+    // The engine uses canonical names. Pool metadata and a returned-chain echo
+    // cannot fill in a missing search scope or resolve contradictory metadata.
+    var names = /^(ethereum|bsc|base|arbitrum|optimism|polygon|avalanche|solana)$/;
+    var searched = typeof reported === 'string' && names.test(reported) ? reported : '';
+    var market = ((value.evidence || {}).best_pair || {}).chain;
+    // A named market can contradict the search scope, but cannot establish it.
+    var marketConflict = searched && typeof market === 'string' && names.test(market) && market !== searched;
+    var selection = value.network_selection;
+    var consistent = !Object.prototype.hasOwnProperty.call(value, 'network_selection') ||
+      (selection && typeof selection === 'object' && !Array.isArray(selection) &&
+       selection.requested_chain === requested && selection.returned_chain === searched &&
+       selection.status === (requested === searched ? 'matched' : 'different'));
+    consistent = consistent && !marketConflict;
+    // A failed requested-network lookup can still explain the gap. It does not
+    // identify the returned assessment's network or make its rating applicable.
+    var unresolved = (reported === undefined || reported === null || reported === '') &&
+      selection && typeof selection === 'object' && !Array.isArray(selection) &&
+      selection.requested_chain === requested && selection.status === 'unresolved' &&
+      !Object.prototype.hasOwnProperty.call(selection, 'returned_chain');
+    var actual = searched && (!requested || consistent) ? searched : '';
+    return {actual: actual, blocked: !!requested && actual !== requested,
+      reported: typeof reported === 'string' ? reported.trim() : '',
+      conflict: !!searched && !consistent, lookupAllowed: !requested || consistent || unresolved};
+  }
+
   function run() {
     var a = input.value.trim();
     if (!a) { return; }
     var chain = selectedNetwork();
+    formAssessmentScope = assessmentScope(a, chain);
     var request = ++latestRequest;
     var submitted = '<div class="request-scope">Submitted address: <code>' + esc(a) +
       '</code><br>Selected network: ' + esc(chain || 'Auto') + '</div>';
@@ -162,38 +255,22 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     show(submitted + '<span style="color:var(--dim)">Running live checks… this takes a few seconds.</span>');
     var args = {address: a};
     if (chain) { args.chain_hint = chain; }
-    fetch('https://vetagent.dev/mcp', {
-      method: 'POST',
-      // Name ourselves. Without this the demo's calls arrive as User-Agent "mozilla",
-      // which is indistinguishable from any browser and from any bot that spoofs one --
-      // and 42 such calls were read for four days as a possible first real adopter.
-      // A button on our own page is not adoption; it belongs in its own bucket.
-      headers: {'Content-Type': 'application/json',
-                'X-MCP-Client': '__MCP_CLIENT__'},
-      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
-                            params: {name: 'assess_token_risk', arguments: args}})
-    }).then(function (r) { return r.json(); }).then(function (d) {
+    postMcp('assess_token_risk', args, '__MCP_CLIENT__', 1).then(function (v) {
       if (request !== latestRequest) { return; }
       btn.disabled = false;
-      if (d.error) { return show(submitted + '<span class="high">' + esc(d.error.message) + '</span>'); }
-      var res = d.result || {};
-      if (res.isError) {
-        return show(submitted + '<span class="high">' + esc((res.content || [{}])[0].text) + '</span>');
-      }
-      var v = res.structuredContent || JSON.parse(res.content[0].text);
       if (!v || typeof v !== 'object' || Array.isArray(v)) { throw Error('Invalid assessment reply'); }
       var selection = v.network_selection || {};
-      var searched = (v.evidence || {}).chain_searched;
-      searched = typeof searched === 'string' ? searched.trim() : '';
-      var actual = selection.returned_chain || searched;
-      var differentScope = chain && (selection.status === 'different' || (searched && chain !== searched));
+      var network = assessmentNetwork(v, chain);
+      var actual = chain ? network.actual : network.reported;
       var scope = '<div class="request-scope">Assessment network: ' +
-        esc(searched || 'Not reported') + ' (engine search scope)</div>';
-      if (differentScope) {
-        scope += '<div class="request-scope">Returned scope differs from your selection. ' +
+        esc(actual || (network.conflict ? 'Not confirmed (conflicting network metadata)' : 'Not reported')) +
+        ' (engine search scope)</div>';
+      if (network.blocked) {
+        scope += '<div class="request-scope">' + (actual ? 'Returned scope differs from your selection. ' :
+          'The response did not establish a consistent assessment network. ') +
           'This result does not establish an assessment on the selected network.</div>';
       }
-      var lookup = networkLookupText(selection);
+      var lookup = network.lookupAllowed ? networkLookupText(selection) : '';
       if (lookup) { scope += '<div class="request-scope">' + esc(lookup) + '</div>'; }
       var sigs = (v.signals || []).map(function (s) {
         return '<div class="sig"><span class="dot" style="background:' +
@@ -204,13 +281,23 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       var summary = v.risk_level === 'unknown' ? incompleteSummary(v, context) : context;
       var details = '<details class="assessment-details"><summary>Detailed report</summary><pre>' +
         esc(JSON.stringify(v, null, 2)) + '</pre></details>';
-      show(submitted + scope +
-        '<div class="vhead"><span class="vlevel" style="color:' +
+      var returned = '<div class="vhead"><span class="vlevel" style="color:' +
         (COLORS[v.risk_level] || 'var(--dim)') + '">' + esc(v.risk_level) + '</span>' +
-        '<span class="vmeta">' + (differentScope && actual ? 'Risk on ' + esc(actual) + ' · ' : '') +
+        '<span class="vmeta">' +
         (v.risk_level === 'unknown' ? '' : 'score ' + esc(v.risk_score) + '/100 · ') + 'confidence ' +
         esc(v.confidence) + '</span></div>' + summary + sigs +
-        (__HIDE_RECOMMENDATION__ ? '' : '<div class="rec">' + esc(v.recommendation) + '</div>') + details);
+        ((network.blocked ? !v.recommendation : __HIDE_RECOMMENDATION__) ? '' :
+          '<div class="rec">' + esc(v.recommendation) + '</div>') + details;
+      if (network.blocked) {
+        returned = '<div class="vhead"><span class="vlevel" style="color:var(--dim)">' +
+          'Not assessed on selected network</span></div>' +
+          '<p>Keep automated actions paused for ' + esc(chain) +
+          '. Check this address on the selected network before proceeding.</p>' +
+          '<details class="assessment-details returned-assessment"><summary>' +
+          (network.actual ? 'Returned assessment on ' + esc(network.actual) :
+            'Returned assessment (network unconfirmed)') + '</summary>' + returned + '</details>';
+      }
+      show(submitted + scope + returned);
     }).catch(function (e) {
       if (request !== latestRequest) { return; }
       btn.disabled = false;

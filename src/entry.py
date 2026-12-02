@@ -94,7 +94,7 @@ Registry:     dev.vetagent/vetagent on registry.modelcontextprotocol.io
 
 ## What it does
 
-assess_token_risk(address, chain_hint?, verbose?)
+assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)
   Returns risk_level (low | medium | high | unknown), a 0-100 risk_score,
   a confidence level, and every signal that fired with its evidence.
   Checks on every chain: liquidity depth, trading-pair age, cross-chain
@@ -113,20 +113,29 @@ assess_token_risk(address, chain_hint?, verbose?)
   missing lists remain a coverage gap. Identified liquidity-pool accounts are excluded
   when matching identities are available; otherwise the reported share may include pools.
   This check is unavailable on EVM.
+  Use require_requested_network=true with a supported chain_hint for an assessment
+  limited to that network. An unconfirmed scope returns a refusal.
 
 get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?, market_ref?)
   Price, 24h volume, pair count and chains for the primary trading pair.
+  A DEX Screener pool link in address looks up that pool and reports trades for its base token.
   On request, known_address_balances reports the selected pool and canonical zero/dead
   address balances at one checked block on Ethereum, BSC and Base.
   Check `status` first: ok | not_found | unpriced | drained | unavailable.
-  `unpriced` means nobody costed the pools, not that liquidity is zero.
+  `unpriced` means no usable USD depth. An exact recheck can include unpriced_reason
+  when the provider reported an estimate and VetAgent cannot price either reserve asset independently.
+  A matched unpriced market can still report verified trade windows. An explicitly
+  requested unobserved market can include market_alternatives when requested and
+  the original source supplied a complete listing.
 
 find_new_hot_pools(chain?, limit?, listing?)
   Default listing=mixed scans new then trending. For active-pool queries use
   listing=trending (HTTP: /new-pools?chain=solana&limit=10&listing=trending).
   This selects only the trending listing before the limit; listing:trending
   names the response scope. An observed empty selected list is ok; a failed
-  selected listing is an error, never a fallback to new pools. Inspect
+  selected listing is an error, never a fallback to new pools. Optional min_liquidity_usd,
+  min_volume_24h_usd and require_activity_both_windows filter observations before the limit.
+  With active filters, matched_count counts matching observed pools before the limit. Inspect
   pool_age_days, current liquidity_usd and volume_24h_usd. Trending, age and
   one liquidity observation do not establish sustained funding, exit
   availability or safety. Discovery only, never an endorsement.
@@ -245,9 +254,11 @@ agents, no token addresses, nothing that identifies a person or a request.</stro
 observations in this browser's local storage: token address, chain, complete pool ID or a
 DexScreener market ID that includes both token addresses, provider, reply time, and USD
 liquidity estimate when available. Balancer market observations also include the trading
-venue. They stay after reopening this page.
-The most recent saved token and observed network prefill the inputs for another recheck;
-opening the page never sends a query automatically. Clearing restores the original example.
+venue. For a verified pool link, the browser also saves the pool identifier as it
+appears in the link. This lets it reopen a Solana link even when its spelling differs
+from the on-chain address. The browser omits this extra field from the observation
+history it sends to MCP. Reopening the page restores the last saved token or pool link
+and its network. A lookup starts when you request one. Clearing restores the original example.
 Only observations for the current token and selected network (or matching token across
 networks in Auto mode) are sent in the body of the next recheck. Other token observations
 stay in this browser. <strong>Clear saved observations</strong> removes this local history;
@@ -272,7 +283,9 @@ for the same reason. Same answer, same code path.</p>
 <h2>What reaches third parties</h2>
 <p>The providers we query depend on the tool, network and pool involved.</p>
 <ul>
-  <li>DexScreener &mdash; trading pairs, price, liquidity</li>
+  <li>DexScreener &mdash; trading pairs, price and liquidity. A pool-link lookup sends
+      the chain and pool identifier to DexScreener. URL query parameters and fragments
+      are discarded.</li>
   <li>CoinGecko (on-chain API) &mdash; liquidity fallback when DexScreener does not answer,
       and distinct-seller counts; requested with our own API key since 2026-09-15</li>
   <li>GeckoTerminal &mdash; the same fallback without a key, if CoinGecko does not answer;
@@ -667,6 +680,38 @@ def _truthy(v):
     return bool(v)
 
 
+def _query_option(query_pairs, name):
+    values = [value for key, value in query_pairs if key == name]
+    if len(values) > 1:
+        raise ValueError(f"{name} can be supplied only once.")
+    return values[0] if values else None
+
+
+def _query_boolean(value, name):
+    value = value.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be true or false.")
+
+
+def _discovery_query_options(query_pairs):
+    options = {}
+    for name in mcp_server._DISCOVERY_AMOUNTS:
+        value = _query_option(query_pairs, name)
+        if value is not None:
+            try:
+                options[name] = float(value)
+            except ValueError:
+                raise ValueError(f"{name} must be a finite nonnegative number.") from None
+    name = mcp_server._DISCOVERY_ACTIVITY
+    value = _query_option(query_pairs, name)
+    if value is not None:
+        options[name] = _query_boolean(value, name)
+    return mcp_server._discovery_options(options)
+
+
 # How many JSON-RPC messages one POST may carry, and how many tool calls one caller may make
 # per window. Both exist because the upstreams this service reads are free, rate-limited by
 # IP, and reached through an egress address the Worker shares: one caller's burst is spent
@@ -938,18 +983,19 @@ class Default(WorkerEntrypoint):
                                                     "{\"address\": \"0x...\"}"},
                                           status=400)
                 return _json_response(self._record_http(
-                    request, "assess_token_risk", await risk.assess(
-                        body.get("address", ""),
-                        body.get("chain_hint") or body.get("chain"),
-                        _truthy(body.get("verbose")))))
+                    request, "assess_token_risk", await mcp_server._assess_request(
+                        body["address"], (body.get("chain_hint"), body.get("chain")),
+                        _truthy(body.get("verbose")), body.get("require_requested_network", False))))
 
             if path.startswith("/assess/"):
                 tool = "assess_token_risk"
+                query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                hints = [value for key, value in query_pairs if key in ("chain_hint", "chain")]
+                strict = _query_option(query_pairs, "require_requested_network")
+                require_network = False if strict is None else _query_boolean(strict, "require_requested_network")
                 return _json_response(self._record_http(
-                    request, "assess_token_risk", await risk.assess(
-                        path[len("/assess/"):],
-                        query.get("chain_hint") or query.get("chain"),
-                        _truthy(query.get("verbose")))))
+                    request, "assess_token_risk", await mcp_server._assess_request(
+                        path[len("/assess/"):], hints, _truthy(query.get("verbose")), require_network)))
 
             if path.startswith("/liquidity/"):
                 tool = "get_token_liquidity"
@@ -971,16 +1017,19 @@ class Default(WorkerEntrypoint):
             if path == "/new-pools":
                 tool = "find_new_hot_pools"
                 args = (query.get("chain", "solana"), query.get("limit", 10))
-                selections = [value for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-                              if key == "listing"]
+                query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                selections = [value for key, value in query_pairs if key == "listing"]
                 if len(selections) > 1:
                     raise ValueError("Invalid listing: expected mixed or trending")
-                result = (await risk.new_pools(*args, selections[-1]) if selections
-                          else await risk.new_pools(*args))
+                if selections:
+                    args += (selections[0],)
+                result = await risk.new_pools(*args, **_discovery_query_options(query_pairs))
                 return _json_response(self._record_http(
                     request, "find_new_hot_pools", result))
         except ValueError as e:
             self._record_http_error(request, tool)
+            if mcp_server._assessment_scope_error(e):
+                return _json_response({"error": "assessment_scope_unconfirmed", "detail": str(e)}, status=422)
             return _json_response({"error": "invalid_request", "detail": str(e)}, status=400)
         except Exception as e:  # noqa: BLE001
             self._record_http_error(request, tool)

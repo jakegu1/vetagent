@@ -1,22 +1,8 @@
 {
  "collapsed_paths": [],
- "date": "2026-11-29",
+ "date": "2026-12-02",
  "failures": [],
  "history": [
-  {
-   "collapsed_paths": [],
-   "date": "2026-10-31",
-   "status": "blind",
-   "unobserved_sources": [
-    "rugcheck"
-   ]
-  },
-  {
-   "collapsed_paths": [],
-   "date": "2026-11-01",
-   "status": "green",
-   "unobserved_sources": []
-  },
   {
    "collapsed_paths": [],
    "date": "2026-11-02",
@@ -190,6 +176,18 @@
    "unobserved_sources": [
     "rugcheck"
    ]
+  },
+  {
+   "collapsed_paths": [],
+   "date": "2026-11-30",
+   "status": "green",
+   "unobserved_sources": []
+  },
+  {
+   "collapsed_paths": [],
+   "date": "2026-12-02",
+   "status": "green",
+   "unobserved_sources": []
   }
  ],
  "probe_diagnostics": {
@@ -197,11 +195,18 @@
    {
     "attempts": [
      {
-      "http_status": "400",
-      "reason": "vendor_rejected",
+      "http_status": "200",
+      "reason": "ok",
       "transport_exit": 0,
-      "usable_body": false
-     },
+      "usable_body": true
+     }
+    ],
+    "counts_for_blindness": true,
+    "probe": "pool-link",
+    "source": "dexscreener"
+   },
+   {
+    "attempts": [
      {
       "http_status": "200",
       "reason": "ok",
@@ -215,18 +220,6 @@
    },
    {
     "attempts": [
-     {
-      "http_status": "400",
-      "reason": "vendor_rejected",
-      "transport_exit": 0,
-      "usable_body": false
-     },
-     {
-      "http_status": "000",
-      "reason": "transport_failed",
-      "transport_exit": 28,
-      "usable_body": false
-     },
      {
       "http_status": "200",
       "reason": "ok",
@@ -254,22 +247,10 @@
    {
     "attempts": [
      {
-      "http_status": "400",
-      "reason": "vendor_rejected",
+      "http_status": "200",
+      "reason": "ok",
       "transport_exit": 0,
-      "usable_body": false
-     },
-     {
-      "http_status": "000",
-      "reason": "transport_failed",
-      "transport_exit": 28,
-      "usable_body": false
-     },
-     {
-      "http_status": "000",
-      "reason": "transport_failed",
-      "transport_exit": 28,
-      "usable_body": false
+      "usable_body": true
      }
     ],
     "counts_for_blindness": true,
@@ -421,12 +402,6 @@
    },
    {
     "attempts": [
-     {
-      "http_status": "400",
-      "reason": "vendor_rejected",
-      "transport_exit": 0,
-      "usable_body": false
-     },
      {
       "http_status": "200",
       "reason": "ok",
@@ -772,22 +747,10 @@
    {
     "attempts": [
      {
-      "http_status": "502",
-      "reason": "vendor_rejected",
+      "http_status": "200",
+      "reason": "ok",
       "transport_exit": 0,
-      "usable_body": false
-     },
-     {
-      "http_status": "502",
-      "reason": "vendor_rejected",
-      "transport_exit": 0,
-      "usable_body": false
-     },
-     {
-      "http_status": "502",
-      "reason": "vendor_rejected",
-      "transport_exit": 0,
-      "usable_body": false
+      "usable_body": true
      }
     ],
     "counts_for_blindness": true,
@@ -938,8 +901,8 @@
    "dexscreener": {
     "blind": 0,
     "blindness_excluded": 0,
-    "probes": 8,
-    "usable": 8
+    "probes": 9,
+    "usable": 9
    },
    "geckoterminal": {
     "blind": 0,
@@ -954,17 +917,15 @@
     "usable": 12
    },
    "rugcheck": {
-    "blind": 2,
+    "blind": 0,
     "blindness_excluded": 0,
     "probes": 17,
-    "usable": 15
+    "usable": 17
    }
   },
   "version": 1
  },
- "status": "blind",
- "unobserved_probes": 2,
- "unobserved_sources": [
-  "rugcheck"
- ]
+ "status": "green",
+ "unobserved_probes": 0,
+ "unobserved_sources": []
 }

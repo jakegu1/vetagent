@@ -5477,6 +5477,489 @@ def test_t127_discovery_liquidity_handoff_needs_consistent_complete_identities()
             check("T127 " + label, all("liquidity_args" not in row for row in answer["pools"]), str(args))
 
 
+def test_t128_requested_pool_explains_only_a_credible_estimate_without_a_priced_reserve():
+    token = "2uF4Xh61rDwxnG9woyxsVQP7zuA6kLFpb3NvnRQeoiSd"
+    pool = "9xQeWvG816bUx9EPjHmaT23yvVMZ2XTF9VvHvHe3W6Yn"
+    other = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+    sol = "So11111111111111111111111111111111111111112"
+    url = "https://api.geckoterminal.com/api/v2/networks/solana/tokens/" + token + "/pools"
+    ref = {"chain": "solana", "source": "geckoterminal", "pool_id": pool, "dex": "test-dex"}
+    prior = {"status": "ok", "address": token, "best_pair_chain": "solana", "source": ref["source"],
+             "best_pair_address": pool, "liquidity_usd": 400, "checked_at": "2026-11-28T00:00:00Z"}
+    for label, raw, quote, requested, status, amount, explains in (
+            ("reported", "32124.75", other, pool, "unpriced", None, True),
+            ("credible floor", "0.000001", other, pool, "unpriced", None, True),
+            ("absent", None, other, pool, "unpriced", None, False),
+            ("malformed", "bad", other, pool, "unpriced", None, False),
+            ("below floor", "0.0000009", other, pool, "unpriced", None, False),
+            ("zero", "0", other, pool, "drained", 0, False),
+            ("anchor", "32124.75", sol, pool, "ok", 32124.8, False),
+            ("different pool", "32124.75", other, token, "unavailable", None, False)):
+        attrs = {"address": pool, "base_token_price_usd": "1"}
+        if raw is not None:
+            attrs["reserve_in_usd"] = raw
+        row = {"id": "solana_" + pool, "attributes": attrs, "relationships": {
+            "base_token": {"data": {"id": "solana_" + token}}, "quote_token": {"data": {"id": "solana_" + quote}},
+            "dex": {"data": {"id": ref["dex"], "type": "dex"}}}}
+        for interface in ("http", "mcp"):
+            target = dict(ref, pool_id=requested)
+            extra = ({"market_ref": target, "comparison_context": [prior]} if interface == "mcp" else
+                     {"market_source": ref["source"], "pool_id": requested, "market_dex": ref["dex"]})
+            with (_t118_market_cache([1796000000], {}, {url: (200, {"data": [row]})}) as (calls, _),
+                  _t126_provider_env(False)):
+                result = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                    {"address": token, "chain_hint": "solana", **extra}))
+            name = "T128 " + interface + " " + label
+            selection = result.get("market_selection", {})
+            check(name + " preserves the matched source, observation and request count",
+                  calls == [url] and selection.get("requested") == target
+                  and selection.get("status") == ("unavailable" if requested != pool else "matched")
+                  and result.get("status") == status and result.get("liquidity_usd") == amount
+                  and (status != "unpriced" or "liquidity_usd" in result), str(result))
+            if explains:
+                note = result.get("note", "").lower()
+                check(name + " gives a specific reason without publishing the rejected amount",
+                      result.get("unpriced_reason") == "no_independently_priced_reserve"
+                      and "provider" in note and "independent" in note and "reserve" in note
+                      and raw not in json.dumps(result), str(result))
+            else:
+                check(name + " does not attribute this outcome to reserve pricing",
+                      "unpriced_reason" not in result and "independent" not in result.get("note", "").lower(),
+                      str(result))
+            if interface == "mcp" and status == "unpriced":
+                check(name + " leaves the earlier USD baseline alone",
+                      result["comparison_context"] == [prior] and "change_usd" not in result["comparison"])
+
+
+def test_t128_public_schema_explains_the_origin_of_discovery_liquidity():
+    tools = call({"jsonrpc": "2.0", "id": 128, "method": "tools/list"})["result"]["tools"]
+    schemas = {tool["name"]: tool["outputSchema"] for tool in tools}
+    liquidity = schemas["get_token_liquidity"]
+    reason = liquidity["properties"].get("unpriced_reason", {})
+    check("T128 callers can identify the optional unpriced reason",
+          "no_independently_priced_reserve" in reason.get("enum", [])
+          and "unpriced_reason" not in liquidity["required"])
+    row = schemas["find_new_hot_pools"]["properties"]["pools"]["items"]["properties"]
+    description = row["liquidity_usd"].get("description", "").lower()
+    check("T128 the discovery field identifies the provider listing as its source",
+          "listing" in description and "estimate" in description)
+
+
+def test_t128_unknown_reserve_identity_cannot_explain_an_unpriced_dexscreener_row():
+    token, make_row = _t124_rows()
+    nonanchor = "0x" + "fd" * 20
+    for quote, reason in ((nonanchor, "no_independently_priced_reserve"), ("", None), ("invalid", None),
+                          ("0x4200000000000000000000000000000000000006\n", None)):
+        row = make_row("94", 400, quoteToken={"address": quote}, liquidity={"usd": 400, "base": 50, "quote": 50})
+        url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+        ref = {"source": "dexscreener", "chain": "base", "pool_id": row["pairAddress"]}
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [row]})}) as (calls, _):
+            result = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity",
+                {"address": token, "market_ref": ref}))
+        check("T128 DexScreener needs both reserve identities to explain rejection: " + repr(quote),
+              result["status"] == "unpriced" and result.get("unpriced_reason") == reason and calls == [url],
+              str(result))
+
+
+def test_target_token_trade_windows_on_both_liquidity_routes():
+    token, row = _t124_rows()
+    primary = row("a9", 50000, txns={"h1": {"buys": 0, "sells": 6}, "h6": {"buys": 12, "sells": 8}})
+    alternative = row("b9", 30000, txns={"h1": {"buys": 7, "sells": 1}, "h6": {"buys": 9, "sells": 5}})
+    alternative["quoteToken"], alternative["baseToken"] = alternative["baseToken"], alternative["quoteToken"]
+    url = "https://api.dexscreener.com/latest/dex/tokens/" + token
+    first = {"buys_last_1h": 0, "sells_last_1h": 6, "buys_prior_5h": 12, "sells_prior_5h": 2}
+    second = {"buys_last_1h": 1, "sells_last_1h": 7, "buys_prior_5h": 4, "sells_prior_5h": 2}
+    ref = {"chain": "base", "source": "dexscreener", "pool_id": alternative["pairAddress"]}
+    for interface in ("mcp", "http"):
+        for selected in (False, True):
+            args = {"address": token, "chain_hint": "base", "include_other_markets": True}
+            if selected:
+                args.update({"market_ref": ref} if interface == "mcp" else
+                            {"market_source": ref["source"], "pool_id": ref["pool_id"]})
+            with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [primary, alternative]})}) as (calls, _):
+                answer = asyncio.run(_t092_worker_request(interface, "get_token_liquidity", args))
+            current, other = (second, first) if selected else (first, second)
+            comparison = answer.get("market_comparison", {}).get("markets", [])
+            check("target token trades belong to the selected pool and each alternative on " + interface,
+                  answer.get("target_token_trades") == current
+                  and [r.get("target_token_trades") for r in comparison] == [current, other]
+                  and calls == [url], str(answer))
+
+    for label, changed, totals in (
+            ("missing quote", dict(primary, quoteToken={}), True),
+            ("wrong chain address format", dict(primary, quoteToken={"address": "So11111111111111111111111111111111111111112"}), True),
+            ("trailing newline", dict(primary, quoteToken={"address": primary["quoteToken"]["address"] + "\n"}), True),
+            ("identical sides", dict(primary, quoteToken=primary["baseToken"]), True),
+            ("missing pool", dict(primary, pairAddress="truncated"), True),
+            ("invalid counters", dict(primary, txns={"h1": {"buys": False, "sells": 6}, "h6": {"buys": 12, "sells": 8}}), False),
+            ("inconsistent counters", dict(primary, txns={"h1": {"buys": 9, "sells": 6}, "h6": {"buys": 4, "sells": 23}}), False)):
+        with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [changed]})}) as (calls, _):
+            answer = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity", {"address": token}))
+        check("uncertain direction retains only verified totals: " + label,
+              "target_token_trades" not in answer and ("trade_activity" in answer) == totals and calls == [url])
+    conflict = dict(primary, quoteToken={"address": "0x" + "55" * 20})
+    with _t118_market_cache([1796000000], {}, {url: (200, {"pairs": [primary, conflict]})}):
+        answer = asyncio.run(_t092_worker_request("mcp", "get_token_liquidity", {"address": token}))
+    check("conflicting pool identities retain the primary total only",
+          answer.get("trade_activity") == {"trades_last_1h": 6, "trades_prior_5h": 14}
+          and "target_token_trades" not in answer)
+
+
+def test_target_token_trade_windows_gecko_quote_and_schema():
+    raw = _load("t111_gecko_token_pools.json")["base"]["listing"]
+    target = raw["relationships"]["quote_token"]["data"]["id"].rsplit("_", 1)[1]
+    raw["attributes"]["transactions"].update(h1={"buys": 455, "sells": 483}, h6={"buys": 2376, "sells": 2330})
+    ref = {"chain": "base", "source": "geckoterminal", "pool_id": raw["attributes"]["address"]}
+    url = "https://api.geckoterminal.com/api/v2/networks/base/tokens/" + target + "/pools"
+    for interface in ("mcp", "http"):
+        args = ({"market_ref": ref} if interface == "mcp" else
+                {"pool_id": ref["pool_id"], "market_source": ref["source"]})
+        with _t118_market_cache([1796000000], {}, {url: (200, {"data": [raw]})}) as (calls, _):
+            reply = asyncio.run(_t092_worker_request(interface, "get_token_liquidity",
+                {"address": target, "chain_hint": "base", **args}))
+        check("Gecko token-pools quote trades are already target oriented on " + interface,
+              reply.get("target_token_trades") == {"buys_last_1h": 455, "sells_last_1h": 483,
+                                                   "buys_prior_5h": 1921, "sells_prior_5h": 1847}
+              and calls == [url], str(reply))
+    tools = {tool["name"]: tool["outputSchema"] for tool in mcp_server.TOOLS}
+    liquidity = tools["get_token_liquidity"]["properties"]
+    compared = liquidity["market_comparison"]["properties"]["markets"]["items"]["properties"]
+    discovery = tools["find_new_hot_pools"]["properties"]["pools"]["items"]["properties"]
+    schema = liquidity.get("target_token_trades", {})
+    check("liquidity and comparison describe the optional target directions separately from discovery totals",
+          set(schema.get("required", [])) == {"buys_last_1h", "sells_last_1h", "buys_prior_5h", "sells_prior_5h"}
+          and schema == compared.get("target_token_trades") and "target_token_trades" not in discovery)
+
+
+def test_dex_pool_links_resolve_the_exact_market_and_recheck_the_same_observation():
+    token, row = _t124_rows()
+    market = row("ab", 25_000, txns={"h1": {"buys": 2, "sells": 1}, "h6": {"buys": 4, "sells": 1}})
+    pool = market["pairAddress"]
+    link = "https://www.dexscreener.com/base/" + pool + "/?ref=example#chart"
+    endpoint = "https://api.dexscreener.com/latest/dex/pairs/base/" + pool
+    args = {"address": link, "comparison_context": []}
+    at = [1796000000]
+    with _t118_market_cache(at, {}, {endpoint: (200, {"pairs": [market], "pair": market})}) as (calls, _):
+        def reading():
+            response = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "get_token_liquidity", "arguments": args}})
+            return response["result"].get("structuredContent", {})
+        first = reading()
+        context = first.get("pool_link_context", {})
+        check("a pasted DEX link resolves its base and quote through the existing MCP tool",
+              first.get("address") == token and first.get("best_pair_address") == pool
+              and first.get("liquidity_usd") == 25_000 and context.get("base_address") == token
+              and context.get("quote_address") == market["quoteToken"]["address"]
+              and context.get("target_side") == "base" and context.get("base_symbol") == "TARGET"
+              and first.get("target_token_trades", {}).get("buys_last_1h") == 2, str(first))
+        args.update(comparison_context=first.get("comparison_context", []),
+                    market_ref={"chain": "base", "source": "dexscreener", "pool_id": pool})
+        at[0] += 10
+        again = reading()
+        check("a same-pool link recheck reuses the exact provider timestamp and cache entry",
+              bool(first.get("market_retrieved_at"))
+              and again.get("market_retrieved_at") == first.get("market_retrieved_at")
+              and again.get("comparison", {}).get("reason") == "no_new_market_data" and calls == [endpoint],
+              str(again))
+
+
+def test_dex_pool_links_preserve_case_and_distinguish_missing_evidence():
+    token = "8J69rbLTzWWgUJziFY8jeu5tDwEPBwUz4pKBMr5rpump"
+    pool = "FDrY5i5kuadZ1ik8gPS26qjj9Rw9mpufXMegGC2HNSP7"
+    quote = "So11111111111111111111111111111111111111112"
+    slug = "https://dexscreener.com/solana/" + pool.lower()
+    market = {"chainId": "solana", "pairAddress": pool, "dexId": "pumpswap", "url": slug,
+              "baseToken": {"address": token, "symbol": "WOJAK"}, "quoteToken": {"address": quote},
+              "priceUsd": "1", "liquidity": {"usd": 10_000},
+              "txns": {"h1": {"buys": 2, "sells": 1}, "h6": {"buys": 5, "sells": 4}}}
+    for label, link, body, status, reason in (
+        ("official lowercase slug", slug, {"pairs": [market]}, "ok", None),
+        ("unpublished case variant", "https://dexscreener.com/solana/"+pool[:-2]+"p7", {"pairs": [market]}, "unavailable", "identity_unconfirmed"),
+        ("unconfirmed lowercase slug", slug, {"pairs": [dict(market, url="")]}, "unavailable", "identity_unconfirmed"),
+        ("wrong chain", slug, {"pairs": [dict(market, chainId="base")]}, "unavailable", "identity_unconfirmed"),
+        ("unverified token", slug, {"pairs": [dict(market, quoteToken={"address": "bad"})]}, "unavailable", "identity_unconfirmed"),
+        ("conflicting rows", slug, {"pairs": [market, dict(market, baseToken={"address": quote})]}, "unavailable", "identity_unconfirmed"),
+        ("transport failed", slug, None, "unavailable", "source_unavailable"),
+        ("missing response field", slug, {}, "unavailable", "source_unavailable"),
+        ("confirmed empty", slug, {"pairs": None}, "unavailable", "market_not_observed"),
+        ("missing estimate", slug, {"pairs": [dict(market, liquidity={})]}, "unpriced", None),
+        ("observed zero", slug, {"pairs": [dict(market, liquidity={"usd": 0})]}, "drained", None),
+    ):
+        calls = []
+        async def fake(url, **kw):
+            calls.append(url)
+            return body
+        with patch.object(risk, "_fetch_json", fake):
+            try:
+                actual = asyncio.run(risk.liquidity(link))
+            except ValueError as exc:
+                actual = {"unexpected_error": str(exc)}
+        selection = actual.get("market_selection", {})
+        check("DEX link " + label, actual.get("status") == status and selection.get("reason") == reason
+              and (actual.get("best_pair_address") == pool if reason is None else "liquidity_usd" not in actual)
+              and calls == ["https://api.dexscreener.com/latest/dex/pairs/solana/" + link.rsplit("/",1)[1]], str(actual))
+        if status == "unpriced":
+            compared = mcp_server.liquidity_comparison.with_context(actual, [], requested=True)
+            check("an identified unpriced linked pool still reports its observed trades without a USD baseline",
+                  actual.get("liquidity_usd") is None
+                  and actual.get("trade_activity") == {"trades_last_1h": 3, "trades_prior_5h": 6}
+                  and actual.get("target_token_trades") == {"buys_last_1h": 2, "sells_last_1h": 1,
+                                                            "buys_prior_5h": 3, "sells_prior_5h": 3}
+                  and not compared.get("comparison_context") and "delta_usd" not in compared["comparison"], str(compared))
+
+
+def test_bad_dex_pool_links_never_query_an_upstream():
+    pool = "0x" + "ab" * 20
+    link = "https://dexscreener.com/base/" + pool
+    cases = [
+        (link.replace("https", "http"), None, None), (link.replace(".com", ".com.invalid"), None, None),
+        (link.replace("dexscreener", "name@dexscreener"), None, None), (link + "/extra", None, None),
+        (link.replace("/base/", "/unknown/"), None, None), (link, "ethereum", None),
+        (link, None, {"chain": "base", "source": "dexscreener", "pool_id": "0x" + "ac" * 20}),
+    ]
+    for value, hint, ref in cases:
+        async def no_network(*args, **kwargs):
+            raise AssertionError("unexpected upstream request")
+        with patch.object(risk, "_fetch_json", no_network):
+            try:
+                asyncio.run(risk.liquidity(value, hint, market_ref=ref))
+            except ValueError:
+                continue
+            raise AssertionError("invalid or conflicting link accepted")
+    check("unrecognized link hosts, paths, chains and conflicting references are rejected before lookup", True)
+
+
+
+def test_linked_pool_only_marks_an_observed_dex_http_429():
+    pool = "0x" + "ab" * 20
+    link = "https://dexscreener.com/ethereum/" + pool
+    url = "https://api.dexscreener.com/latest/dex/pairs/ethereum/" + pool
+    ref = {"chain": "ethereum", "source": "dexscreener", "pool_id": pool}
+
+    async def no_wait(_):
+        return None
+
+    for label, code, body, reason, marker_value, attempts in (
+        ("plain HTTP 429", 429, "Cloudflare error 1015", "source_unavailable", 429, 1),
+        ("structured HTTP 429", 429, {"error_code": 1015}, "source_unavailable", 429, 1),
+        ("other HTTP status", 503, {"error_code": 429}, "source_unavailable", None, 3),
+        ("error body only", 200, {"status": {"error_code": 429}}, "source_unavailable", None, 1),
+        ("successful empty listing", 200, {"pairs": []}, "market_not_observed", None, 1),
+        ("ambiguous identity", 200, {"pairs": [{}, {}]}, "identity_unconfirmed", None, 1),
+    ):
+        args = {"address": link, "market_ref": ref, "comparison_context": []}
+        with (_t118_market_cache([1796200000], {}, {url: (code, body)}) as (calls, _),
+              patch.object(risk.asyncio, "sleep", no_wait)):
+            reply = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "get_token_liquidity", "arguments": args}})
+        reading = reply["result"]["structuredContent"]
+        selection = reading["market_selection"]
+        check("linked DEX lookup distinguishes " + label,
+              reading["status"] == "unavailable" and selection["requested"] == ref
+              and selection["reason"] == reason and selection.get("upstream_http_status") == marker_value
+              and calls == [url] * attempts and reading["comparison_context"] == [], str((reading, calls)))
+
+
+def test_exact_coingecko_pool_link_checks_both_tokens_before_showing_an_estimate():
+    for chain, net, pool, base, quote in (
+        ("ethereum", "eth", "0x" + "ab" * 20,
+         "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"),
+        ("solana", "solana", "FDrY5i5kuadZ1ik8gPS26qjj9Rw9mpufXMegGC2HNSP7",
+         "8J69rbLTzWWgUJziFY8jeu5tDwEPBwUz4pKBMr5rpump", "So11111111111111111111111111111111111111112"),
+    ):
+        link = "https://dexscreener.com/" + chain + "/" + pool
+        dex_url = "https://api.dexscreener.com/latest/dex/pairs/" + chain + "/" + pool
+        cg_url = "https://api.coingecko.com/api/v3/onchain/networks/" + net + "/pools/" + pool
+        row = {"id": net + "_" + pool, "attributes": {"address": pool, "name": "BASE / QUOTE",
+               "reserve_in_usd": "12000", "base_token_price_usd": "1"},
+               "relationships": {"base_token": {"data": {"id": net + "_" + base}},
+                                 "quote_token": {"data": {"id": net + "_" + quote}}}}
+        ref = {"chain": chain, "source": "coingecko", "pool_id": pool}
+
+        def from_mcp(args, url, code, body, key):
+            with (_t118_market_cache([1796200000], {}, {url: (code, body)}) as (calls, _),
+                  patch.dict(risk._ONCHAIN, {"key": key})):
+                reply = call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "get_token_liquidity", "arguments": args}})
+            return reply["result"].get("structuredContent", {}), calls
+
+        limited, calls = from_mcp({"address": link}, dex_url, 429, {}, "fixture-demo-key")
+        check("direct DEX 429 exposes a canonical CoinGecko retry target on " + chain,
+              calls == [dex_url] and limited["market_selection"].get("coingecko_retry_pool_id") == pool,
+              str((limited, calls)))
+        args = {"address": link, "chain_hint": chain, "market_ref": ref}
+        for label, code, body, key, reason in (
+            ("matched", 200, {"data": row}, "fixture-demo-key", None),
+            ("conflicting id", 200, {"data": dict(row, id=net + "_" + quote)}, "fixture-demo-key",
+             "identity_unconfirmed"),
+            ("ambiguous sides", 200, {"data": dict(row, relationships={
+                "base_token": row["relationships"]["base_token"],
+                "quote_token": row["relationships"]["base_token"]})}, "fixture-demo-key", "identity_unconfirmed"),
+            ("empty", 404, {}, "fixture-demo-key", "market_not_observed"),
+            ("upstream error", 503, {}, "fixture-demo-key", "source_unavailable"),
+            ("no configuration", 500, {}, "", "source_unavailable"),
+        ):
+            reply, calls = from_mcp(args, cg_url, code, body, key)
+            selection = reply.get("market_selection", {})
+            accepted = (reply.get("status") == "ok" and reply.get("source") == "coingecko"
+                        and reply.get("best_pair_address") == pool and reply.get("address") == base
+                        and reply.get("liquidity_usd") == 12000 and bool(reply.get("market_retrieved_at"))
+                        and reply["pool_link_context"]["base_address"] == base
+                        and reply["pool_link_context"]["quote_address"] == quote)
+            check("CoinGecko exact pool " + chain + " " + label,
+                  calls == ([cg_url] if key else []) and selection.get("requested") == ref
+                  and (accepted if reason is None else
+                       reply.get("status") == "unavailable" and selection.get("reason") == reason),
+                  str((reply, calls)))
+
+        if chain == "solana":
+            alias = pool.lower()
+            limited, calls = from_mcp({"address": "https://dexscreener.com/solana/" + alias},
+                "https://api.dexscreener.com/latest/dex/pairs/solana/" + alias, 429, {}, "fixture-demo-key")
+            check("DEX-only Solana alias carries no cold CoinGecko retry target",
+                  len(calls) == 1 and limited["market_selection"].get("coingecko_retry_pool_id") is None)
+
+
+def test_batch_strict_assessment_mcp_contract():
+    calls = []
+    ordinary = {"address": "0x" + "1" * 40, "risk_level": "unknown", "risk_score": 12,
+                "evidence": {"chain_searched": "ethereum"}, "signals": [{"name": "Retained warning"}]}
+
+    class AssessmentScopeError(ValueError):
+        pass
+
+    async def assess(address, chain_hint=None, verbose=False, **options):
+        calls.append((address, chain_hint, verbose, options))
+        if options and risk._canonical_chain(chain_hint) == "bsc":
+            raise AssessmentScopeError("Requested bsc; observed ethereum.")
+        return ordinary
+
+    def invoke(args):
+        return call({"jsonrpc": "2.0", "id": 201, "method": "tools/call",
+                     "params": {"name": "assess_token_risk", "arguments": args}})
+
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "assess_token_risk")
+    definition = tool["inputSchema"]["properties"].get("require_requested_network", {})
+    check("batch assessment schema declares opt-in strict chain",
+          definition.get("type") == "boolean" and definition.get("default") is False)
+    with (patch.object(risk, "assess", assess),
+          patch.object(risk, "AssessmentScopeError", AssessmentScopeError, create=True)):
+        args = {"address": ordinary["address"], "chain_hint": "eth"}
+        for extra in ({}, {"require_requested_network": False}, {"require_requested_network": True}):
+            reply = invoke(args | extra).get("result", {})
+            check("batch strict matching unknown preserves the raw assessment", reply.get("structuredContent") == ordinary)
+            forwarded = {"require_requested_network": True} if extra.get("require_requested_network") else {}
+            check("batch optional strict keyword preserves legacy signatures", calls[-1][-1] == forwarded)
+        reply = invoke(args | {"chain_hint": "bsc", "require_requested_network": True}).get("result", {})
+        check("batch foreign strict MCP refusal has a stable code and no rating",
+              reply.get("isError") is True and "structuredContent" not in reply
+              and (reply.get("content") or [{}])[0].get("text", "").startswith("assessment_scope_unconfirmed:"))
+        for invalid in ({"address": {"private": 1}}, {"chain_hint": {"private": 1}},
+                        {"chain_hint": False}, {"require_requested_network": "true"},
+                        {"chain_hint": "bscx", "require_requested_network": True},
+                        {"chain_hint": None, "require_requested_network": True}):
+            before = len(calls)
+            reply = invoke(args | invalid).get("result", {})
+            check("batch invalid MCP assessment arguments fail before calling the engine",
+                  reply.get("isError") is True and "structuredContent" not in reply and len(calls) == before
+                  and "private" not in str(reply) and "Tool execution failed" not in str(reply))
+
+
+def test_batch_discovery_mcp_filter_contract():
+    calls = []
+    ordinary = {"status": "partial", "scanned": 12, "count": 1, "pools": [{"pool_id": "example"}]}
+
+    async def discover(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ordinary | ({"matched_count": 4} if kwargs else {})
+
+    def invoke(args):
+        return call({"jsonrpc": "2.0", "id": 202, "method": "tools/call",
+                     "params": {"name": "find_new_hot_pools", "arguments": args}}).get("result", {})
+
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "find_new_hot_pools")
+    inputs = tool["inputSchema"]["properties"]
+    outputs = tool["outputSchema"]["properties"]
+    filters = {"min_liquidity_usd": 0, "min_volume_24h_usd": 15.25,
+               "require_activity_both_windows": True}
+    check("batch discovery schema declares every filter and the optional matched count",
+          set(filters) <= set(inputs) and outputs.get("matched_count", {}).get("type") == "integer")
+    with patch.object(risk, "new_pools", discover):
+        arguments = {"chain": "base", "limit": 2, "listing": "trending"}
+        checked = invoke(arguments | filters)
+        check("batch MCP forwards the exact filters and preserves partial with count",
+              calls[-1] == (("base", 2, "trending"), filters)
+              and checked.get("structuredContent") == ordinary | {"matched_count": 4})
+        check("batch unfiltered discovery remains byte-compatible with old arguments",
+              invoke(arguments).get("structuredContent") == ordinary
+              and calls[-1] == (("base", 2, "trending"), {}))
+        for invalid in ({"min_liquidity_usd": -1}, {"min_volume_24h_usd": "10"},
+                        {"min_volume_24h_usd": float("inf")}, {"min_liquidity_usd": True},
+                        {"min_liquidity_usd": None}, {"require_activity_both_windows": 1}):
+            before = len(calls)
+            result = invoke(arguments | invalid)
+            check("batch invalid MCP discovery filters do not reach the engine",
+                  result.get("isError") is True and len(calls) == before)
+
+
+def test_batch_policy_binds_real_response_target():
+    module = _a2_module()
+    base = {"address": "0x" + "aB" * 20, "risk_level": "low",
+            "evidence": {"chain_searched": "base", "best_pair": {"chain": "base"}}}
+    mint = "So11111111111111111111111111111111111111112"
+    sol = {"address": mint, "risk_level": "low", "evidence": {"chain_searched": "solana"}}
+    conflicts = [
+        dict(base, evidence={"chain_searched": "base", "best_pair": {"chain": "ethereum"}}),
+        dict(base, network_selection={"requested_chain": "base", "returned_chain": "ethereum",
+                                      "status": "different"}),
+        dict(base, network_selection={"requested_chain": "base", "status": "unresolved"}),
+        dict(base, network_selection={"requested_chain": "ethereum", "returned_chain": "base",
+                                      "status": "matched"}),
+    ]
+    for route, wrap in ((module.route_http, lambda value: value), (module.route_mcp, _a2_envelope)):
+        for value in conflicts:
+            checked = route(wrap(value), 200, expected_chain="base")
+            check("batch policy refuses contradictory metadata without losing older arguments",
+                  checked["action"] == "abstain" and checked["retry_after_seconds"] is None)
+            check("batch policy without expected context retains legacy routing",
+                  route(wrap(value), 200)["action"] == "continue_evaluation")
+        try:
+            results = [
+                route(wrap(base), 200, expected_chain="base", expected_address=base["address"].lower()),
+                route(wrap(base), 200, expected_chain="base", expected_address="0x" + "1" * 40),
+                route(wrap(dict(base, address=None)), 200, expected_address=base["address"]),
+                route(wrap(sol), 200, expected_chain="solana", expected_address=mint),
+                route(wrap(sol), 200, expected_chain="solana", expected_address=mint.lower()),
+                route(wrap(sol), 200, expected_address="1" * 31),
+            ]
+        except TypeError:
+            results = []
+        check("batch policy verifies complete EVM and exact valid Solana token identity",
+              [result["action"] for result in results] ==
+              ["continue_evaluation", "abstain", "abstain", "continue_evaluation", "abstain", "abstain"])
+
+
+
+def test_batch_liquidity_schema_bounds_market_alternatives():
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "get_token_liquidity")
+    output = tool["outputSchema"]
+    fields = output["properties"]
+    alternatives = fields.get("market_alternatives", {})
+    row_list = alternatives.get("properties", {}).get("markets", {})
+    alternate = row_list.get("items", {})
+    comparison = fields["market_comparison"]["properties"]["markets"]["items"]
+    check("batch alternatives are optional, separate and bounded to two other markets",
+          "market_alternatives" not in output["required"]
+          and set(alternatives.get("required", [])) ==
+          {"status", "chain", "source", "eligible_markets", "shown_markets", "markets"}
+          and row_list.get("maxItems") == 2 and "minItems" not in row_list
+          and alternate.get("properties", {}).get("role") == {"const": "other"})
+    check("batch alternatives reuse full market row evidence and matched-unpriced trade fields",
+          alternate.get("oneOf") == comparison["oneOf"]
+          and set(alternate.get("properties", ())) == set(comparison["properties"])
+          and {"trade_activity", "target_token_trades"} <= set(fields))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)

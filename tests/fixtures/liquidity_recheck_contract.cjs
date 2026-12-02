@@ -10,6 +10,7 @@ const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const plain = value => JSON.parse(JSON.stringify(value));
 const key = 'vetagent.liquidity.v1';
+const pinKey = 'vetagent.liquidity.pin.v1';
 const balanceOption = 'include-known-address-balances';
 
 function boot(saved = new Map(), broken = false) {
@@ -26,8 +27,8 @@ function boot(saved = new Map(), broken = false) {
   if (chosen && nodes.chain) nodes.chain.value = chosen[1];
   const forbidden = () => { throw Error('unexpected browser side effect'); };
   const storage = {getItem(k) { if (broken) throw Error('blocked'); return saved.get(k) || null; },
-    setItem(k, v) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.set(k, v); },
-    removeItem(k) { if (broken) throw Error('blocked'); assert.equal(k, key); saved.delete(k); }};
+    setItem(k, v) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.set(k, v); },
+    removeItem(k) { if (broken) throw Error('blocked'); assert.ok([key, pinKey].includes(k)); saved.delete(k); }};
   const sandbox = {document: {getElementById: id => nodes[id], querySelectorAll: () => []},
     localStorage: storage, sessionStorage: {getItem: forbidden, setItem: forbidden},
     console: {log: forbidden, warn: forbidden, error: forbidden},
@@ -59,6 +60,207 @@ function knownAddressesReply() {
 }
 
 const cases = {
+  async 'an official pool link routes Enter to one exact lookup and scopes history to its verified base'() {
+    const source = plain(replies[0]), value = source.result.structuredContent;
+    const row = value.comparison_context[0], pool = row.best_pair_address, base = row.address;
+    const quote = '0x' + 'ab'.repeat(20), url = 'https://dexscreener.com/base/' + pool;
+    const unrelated = [{...row, address: quote}, {...row, source: 'geckoterminal'},
+      {...row, best_pair_chain: 'ethereum'}, {...row, best_pair_address: quote}];
+    const saved = new Map([[key, JSON.stringify(unrelated)]]);
+    const b = boot(saved);
+    const paste = (session, address) => { session.nodes.addr.value = address; session.nodes.addr.fire('input'); };
+    paste(b, url + '/?ref=example#chart');
+    assert.equal(b.requests.length, 0);
+    assert.equal(b.nodes.go.hidden, true);
+    b.nodes.addr.fire('keydown', {key: 'Enter', preventDefault() {}});
+    const q = b.requests[0];
+    assert.equal(q.url, 'https://vetagent.dev/mcp');
+    assert.equal(q.body.params.name, 'get_token_liquidity');
+    assert.deepEqual(q.body.params.arguments, {address: url, comparison_context: []});
+    Object.assign(value, {market_selection: {status: 'matched', requested: {chain: 'base', source: 'dexscreener', pool_id: pool}},
+      pool_link_context: {base_address: base, quote_address: quote, base_symbol: 'BASE<', quote_symbol: 'USD&', target_side: 'base'},
+      trade_activity: {trades_last_1h: 3, trades_prior_5h: 7},
+      target_token_trades: {buys_last_1h: 2, sells_last_1h: 1, buys_prior_5h: 3, sells_prior_5h: 4}});
+    q.resolve(source); await tick();
+    assert.match(b.text(), /Base token[^<]*[\s\S]*BASE&lt;/i);
+    assert.match(b.text(), /Quote token[\s\S]*USD&amp;/i);
+    assert.match(b.text(), /trades of the base token[\s\S]*2 buys[^<]*1 sell\b/i);
+    assert.ok(b.text().includes(base) && b.text().includes(quote));
+    assert.equal(JSON.parse(saved.get(key)).length, unrelated.length + 1);
+    for (const session of [b, boot(saved)]) {
+      paste(session, url);
+      const next = session.click(false);
+      assert.deepEqual(next.body.params.arguments.comparison_context, [row]);
+    }
+    paste(b, base); assert.equal(b.nodes.go.hidden, false);
+    b.nodes.go.fire('click');
+    assert.equal(b.requests.at(-1).body.params.name, 'assess_token_risk');
+  },
+  async 'pool links keep manual networks, ignore superseded replies and show provider failure'() {
+    const b = boot(), value = replies[0].result.structuredContent;
+    const pool = value.best_pair_address, url = 'https://dexscreener.com/base/' + pool;
+    b.nodes.addr.value = url; b.nodes.addr.fire('input');
+    b.nodes.chain.value = 'ethereum'; b.nodes.chain.fire('change'); b.click(false);
+    assert.equal(b.requests.length, 0);
+    assert.match(b.text(), /ethereum/i); assert.match(b.text(), /base/i);
+    b.nodes.chain.value = ''; b.nodes.chain.fire('change');
+    const old = b.click(false);
+    b.nodes.addr.value = value.address; b.nodes.addr.fire('input');
+    old.resolve(replies[0]); await tick();
+    assert.equal(b.text(), ''); assert.equal(b.saved.size, 0);
+    b.nodes.addr.value = url; b.nodes.addr.fire('input');
+    const missing = plain(replies[0]);
+    Object.assign(missing.result.structuredContent, {status: 'unavailable',
+      market_selection: {status: 'unavailable', reason: 'source_unavailable'}});
+    b.click(false).resolve(missing); await tick();
+    assert.match(b.text(), /DEX Screener[\s\S]*unavailable/i);
+    assert.doesNotMatch(b.text(), /Current estimate|Baseline saved|\$0\b/);
+    assert.equal(b.saved.size, 0);
+    b.nodes.addr.value = 'https://dexscreener.com.example/base/' + pool; b.nodes.addr.fire('input');
+    b.nodes.go.fire('click');
+    assert.equal(b.requests.length, 2);
+    assert.match(b.text(), /DEX Screener pool link/i);
+  },
+  async 'CoinGecko retry requires a matching DEX rate limit on an eligible chain'() {
+    const pool = '0x' + '19'.repeat(20), other = '0x' + '28'.repeat(20);
+    for (const [chain, http, echo, offered] of [
+      ['ethereum', 429, pool, true], ['ethereum', 429, other, false],
+      ['ethereum', 429, null, false], ['ethereum', 503, pool, false],
+      ['base', 429, pool, false],
+    ]) {
+      const b = boot(), missing = plain(replies[0]);
+      const selection = {status: 'unavailable', reason: 'source_unavailable',
+        upstream_http_status: http, coingecko_retry_pool_id: echo || pool};
+      if (echo) selection.requested = {chain, source: 'dexscreener', pool_id: echo};
+      Object.assign(missing.result.structuredContent, {status: 'unavailable', market_selection: selection});
+      b.nodes.addr.value = 'https://dexscreener.com/' + chain + '/' + pool;
+      b.nodes.addr.fire('input');
+      b.click(false).resolve(missing); await tick();
+      assert.equal(b.text().includes('Check this pool with CoinGecko'), offered, b.text());
+      assert.equal(b.text().includes('rate-limited'), http === 429 && pool === echo, b.text());
+      assert.equal(b.requests.length, 1);
+      assert.equal(b.saved.size, 0);
+    }
+  },
+  async 'a verified unpriced link shows the available token trades independently of the USD estimate'() {
+    const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
+    const pool = value.best_pair_address, chain = value.best_pair_chain;
+    Object.assign(value, {status: 'unpriced', liquidity_usd: null, comparison_context: [],
+      comparison: {reason: 'unusable_response'}, market_selection: {status: 'matched',
+        requested: {chain, source: value.source, pool_id: pool}},
+      pool_link_context: {base_address: value.address, base_symbol: 'WETH', quote_symbol: 'USD',
+        quote_address: '0x' + 'ab'.repeat(20), target_side: 'base'},
+      trade_activity: {trades_last_1h: 4, trades_prior_5h: 17},
+      target_token_trades: {buys_last_1h: 1, sells_last_1h: 3, buys_prior_5h: 0, sells_prior_5h: 17}});
+    b.nodes.addr.value = 'https://dexscreener.com/' + chain + '/' + pool; b.nodes.addr.fire('input');
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /No USD liquidity estimate/);
+    assert.match(b.text(), /trades of the base token \(WETH\)[\s\S]*1 buy · 3 sells[\s\S]*0 buys · 17 sells/);
+    assert.doesNotMatch(b.text(), /counts for the base token are unavailable|Baseline saved|Current estimate: \$0/);
+    assert.deepEqual(JSON.parse(b.saved.get(key)), []);
+    delete value.target_token_trades;
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /Last 1 hour: 4 · Prior 5 hours: 17/);
+    assert.match(b.text(), /counts for the base token are unavailable/);
+    delete value.trade_activity;
+    b.click(false).resolve(reply); await tick();
+    assert.match(b.text(), /counts for the base token are unavailable/);
+    assert.doesNotMatch(b.text(), /Last 1 hour:|[0-9] sells/);
+  },
+  async 'the verified Solana web slug and canonical pool share only the base-side observation'() {
+    const reply = plain(replies[0]), value = reply.result.structuredContent;
+    const base = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+    const quote = 'So11111111111111111111111111111111111111112';
+    const pool = '5zpyutJu9ee6jFymDGoK7F6S5Kczqtc9FomP3ueKuyA9';
+    const url = 'https://dexscreener.com/solana/', source = 'dexscreener';
+    const row = {...value.comparison_context[0], address: base, best_pair_chain: 'solana', best_pair_address: pool};
+    Object.assign(value, row, {comparison_context: [row], network_selection: {returned_chain: 'solana'},
+      market_selection: {status: 'matched', requested: {chain: 'solana', source, pool_id: pool}},
+      pool_link_context: {base_address: base, quote_address: quote, base_symbol: 'Bonk', quote_symbol: 'SOL', target_side: 'base'}});
+    const b = boot();
+    const check = (session, spelling) => {
+      session.nodes.addr.value = url + spelling; session.nodes.addr.fire('input');
+      return session.click(false);
+    };
+    check(b, pool.toLowerCase()).resolve(reply); await tick();
+    assert.match(b.text(), /Quote token: SOL /);
+    const reopened = boot(b.saved);
+    assert.equal(reopened.nodes.addr.value, url + pool.toLowerCase());
+    assert.equal(reopened.requests.length, 0);
+    const canonical = check(reopened, pool);
+    assert.deepEqual(canonical.body.params.arguments.comparison_context, [row]);
+    assert.deepEqual(canonical.body.params.arguments.market_ref, {chain: 'solana', source, pool_id: pool});
+    canonical.resolve(reply); await tick();
+    assert.deepEqual(check(reopened, pool.toLowerCase()).body.params.arguments.comparison_context, [row]);
+    const different = check(reopened, pool.replace('J', 'j'));
+    assert.deepEqual(different.body.params.arguments.comparison_context, []);
+    const saved = reopened.saved.get(key);
+    different.resolve(reply); await tick();
+    assert.doesNotMatch(reopened.text(), /Current estimate|Base token:|Baseline saved/);
+    assert.equal(reopened.saved.get(key), saved);
+    const secondPool = pool.replace('J', 'j');
+    for (const [returnedPool, returnedBase] of [[secondPool, base], [pool, quote]]) {
+      const session = boot(b.saved);
+      const next = check(session, pool.toLowerCase());
+      assert.deepEqual(next.body.params.arguments.market_ref, {chain: 'solana', source, pool_id: pool});
+      const changed = plain(reply), answer = changed.result.structuredContent;
+      Object.assign(answer, {best_pair_address: returnedPool, address: returnedBase,
+        comparison_context: [{...row, best_pair_address: returnedPool, address: returnedBase}]});
+      answer.market_selection.requested.pool_id = returnedPool;
+      Object.assign(answer.pool_link_context, {base_address: returnedBase, quote_address: returnedBase === base ? quote : base});
+      next.resolve(changed); await tick();
+      assert.doesNotMatch(session.text(), /Current estimate|Base token:|Baseline saved/);
+      assert.match(session.text(), /No new observation/);
+      assert.equal(session.saved.get(key), saved);
+    }
+    const [marked] = JSON.parse(saved);
+    for (const conflicting of [{...marked, best_pair_address: secondPool}, {...marked, address: quote}]) {
+      const session = boot(new Map([[key, JSON.stringify([marked, conflicting])]]));
+      check(session, pool.toLowerCase());
+      assert.equal(session.requests.length, 0);
+      assert.match(session.text(), /saved observations disagree/i);
+    }
+  },
+  async 'a corrupted saved pool label cannot send another market observation'() {
+    const row = replies[0].result.structuredContent.comparison_context[0];
+    const other = '0x' + 'ac'.repeat(20);
+    for (const stored of [
+      {...row, pool_link_id: other},
+      {...row, best_pair_address: 'x', pool_link_id: 'x'},
+      {...row, best_pair_chain: 'solana', best_pair_address: '0'.repeat(44), pool_link_id: '0'.repeat(44)}
+    ]) {
+      const b = boot(new Map([[key, JSON.stringify([stored])]]));
+      b.nodes.addr.value = 'https://dexscreener.com/base/' + other; b.nodes.addr.fire('input');
+      assert.deepEqual(b.click(false).body.params.arguments.comparison_context, []);
+      assert.equal(b.saved.size, 0);
+    }
+  },
+  async 'token buys and sells stay with each market and require complete measured windows'() {
+    const b = boot(), reply = plain(replies[0]), row = reply.result.structuredContent;
+    row.trade_activity = {trades_last_1h: 8, trades_prior_5h: 11};
+    row.target_token_trades = {buys_last_1h: 0, sells_last_1h: 8, buys_prior_5h: 7, sells_prior_5h: 4};
+    row.market_comparison = {status: 'available', chain: 'base', source: 'dexscreener',
+      eligible_other_markets: 1, shown_other_markets: 1, markets: [
+        {role: 'other', pool_id: '0x' + 'bc'.repeat(20), liquidity_usd: 777,
+          trade_activity: {trades_last_1h: 3, trades_prior_5h: 11},
+          target_token_trades: {buys_last_1h: 2, sells_last_1h: 1, buys_prior_5h: 8, sells_prior_5h: 3}}]};
+    b.click().resolve(reply); await tick();
+    const [primary, comparison] = b.text().split('Compare markets');
+    assert.match(primary, /queried token/i);
+    assert.match(primary, /0 buys[^<]*8 sells/i);
+    assert.match(primary, /7 buys[^<]*4 sells/i);
+    assert.match(primary, /your wallet|a particular wallet/i);
+    assert.match(comparison, /2 buys[^<]*1 sell\b/i);
+    assert.match(comparison, /8 buys[^<]*3 sells/i);
+    assert.doesNotMatch(comparison, /0 buys/);
+    delete row.market_comparison;
+    for (const invalid of ['0', 2, null]) {
+      row.target_token_trades.buys_last_1h = invalid;
+      b.click().resolve(reply); await tick();
+      assert.match(b.text(), /Last 1 hour: 8/);
+      assert.doesNotMatch(b.text(), /[0-9] buys/i);
+    }
+  },
   async 'a verified alternative can be selected, rechecked again and released back to automatic selection'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
     const pool = '0x' + 'ef'.repeat(32);
@@ -95,6 +297,34 @@ const cases = {
     choose('button[data-market-auto]', {});
     assert.equal(b.requests.length, 4);
     assert.equal('market_ref' in b.requests.at(-1).body.params.arguments, false);
+  },
+  async 'a matched pool explains why its reported depth could not be used'() {
+    const b = boot(), first = plain(replies[0]), value = first.result.structuredContent;
+    const ref = {chain: 'base', source: value.source, pool_id: value.best_pair_address, dex: 'uniswap'};
+    value.market_comparison = {status: 'available', chain: ref.chain, source: ref.source,
+      eligible_other_markets: 0, shown_other_markets: 0, markets: [
+        {role: 'current', pool_id: ref.pool_id, dex: ref.dex, liquidity_usd: 32124.75}]};
+    b.click().resolve(first); await tick();
+    const saved = b.saved.get(key);
+    b.nodes['liquidity-result'].fire('click', {
+      target: {closest: s => s === 'button[data-market-index]' ? {dataset: {marketIndex: '0'}} : null},
+      preventDefault() {}
+    });
+    const recheck = b.requests.at(-1), unpriced = plain(first), result = unpriced.result.structuredContent;
+    assert.deepEqual(recheck.body.params.arguments.market_ref, ref);
+    Object.assign(result, {status: 'unpriced', liquidity_usd: null, market_selection: {status: 'matched', requested: ref},
+      market_comparison: {status: 'unavailable'}, comparison: {reason: 'unusable_response'},
+      unpriced_reason: 'no_independently_priced_reserve',
+      note: 'The provider reported a USD estimate. Neither reserve asset could be priced independently.'});
+    recheck.resolve(unpriced); await tick();
+    assert.match(b.text(), /provider reported.*reserve.*independent/i);
+    assert.doesNotMatch(b.text(), /32,?124|Estimated change:/);
+    assert.equal(b.saved.get(key), saved);
+    delete result.unpriced_reason;
+    result.note = 'No usable USD liquidity estimate for the requested market.';
+    b.click(false).resolve(unpriced); await tick();
+    assert.match(b.text(), /No USD liquidity estimate/);
+    assert.doesNotMatch(b.text(), /reserve.*independent/i);
   },
   async 'market comparison uses one request and keeps only the primary in history'() {
     const b = boot(), reply = plain(replies[0]), value = reply.result.structuredContent;
