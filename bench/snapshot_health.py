@@ -89,6 +89,12 @@ def report(archive_dir=snapshot.OUT_DIR, *, now=None, max_age_hours=12):
                 return result
             passes.setdefault(instant, []).append(entry)
         latest = max(passes)
+        previous = max((instant for instant in passes if instant < latest), default=None)
+        if previous is not None:
+            gap_hours = (latest - previous).total_seconds() / 3600
+            if gap_hours > max_age_hours:
+                result["preceding_gap"] = {"from": previous.isoformat(),
+                                           "to": latest.isoformat(), "hours": gap_hours}
         window_start = now - timedelta(hours=24)
         coverages = {instant: snapshot._coverage(manifest)
                      for instant, manifest in passes.items()
@@ -121,13 +127,30 @@ def report(archive_dir=snapshot.OUT_DIR, *, now=None, max_age_hours=12):
         return result
 
 
+def collection_due(archive_dir, *, now):
+    """Attribute a delayed trigger to the current six-hour slot, never to a missed one."""
+    now = now.astimezone(timezone.utc)
+    anchor = now.replace(hour=2, minute=23, second=0, microsecond=0)
+    interval = timedelta(hours=6)
+    start = anchor + ((now - anchor) // interval) * interval
+    evidence = report(archive_dir, now=now)
+    if evidence["status"] != "healthy":
+        return True
+    return datetime.fromisoformat(evidence["latest_seen_at"]) < start
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive-dir", default=snapshot.OUT_DIR,
                         help="directory containing snapshot pass manifests")
+    parser.add_argument("--collection-due", action="store_true",
+                        help="print whether this UTC slot still needs an actual pool pass")
     parser.add_argument("--max-age-hours", type=_age_option, default=12,
                         help="finite positive maximum pass age in hours (default: 12)")
     args = parser.parse_args(argv)
+    if args.collection_due:
+        print("true" if collection_due(args.archive_dir, now=datetime.now(timezone.utc)) else "false")
+        return 0
     result = report(args.archive_dir, max_age_hours=args.max_age_hours)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return {"healthy": 0, "stale": 1, "incomplete": 1, "unobserved": 2}[result["status"]]

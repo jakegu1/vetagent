@@ -101,4 +101,8 @@ jobs:
         run: bash .github/scripts/regenerate-derived.sh "Production probe $(date -u +%F)"
       - name: Check snapshot freshness and coverage
         if: always()
-        run: python bench/snapshot_health.py --max-age-hours 12
+        run: |
+          git fetch --no-tags origin "$GITHUB_REF_NAME"
+          echo "Checking snapshot manifests at $(git rev-parse FETCH_HEAD)"
+          git restore --source=FETCH_HEAD --worktree -- ':(glob)bench/snapshots/runs-*.ndjson'
+          python bench/snapshot_health.py --max-age-hours 12
