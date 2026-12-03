@@ -41,6 +41,7 @@ _SITEMAP_URLS = ("https://vetagent.dev/", "https://vetagent.dev/api",
                  "https://vetagent.dev/honeypot-check",
                  "https://vetagent.dev/tools/find-new-hot-pools",
                  "https://vetagent.dev/unknown", "https://vetagent.dev/method",
+                 "https://vetagent.dev/about",
                  "https://vetagent.dev/llms.txt", "https://vetagent.dev/llms-full.txt",
                  "https://vetagent.dev/privacy", "https://vetagent.dev/terms")
 _SITEMAP_XML = ('<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -54,13 +55,7 @@ _ROBOTS_TXT = ("User-agent: *\n"
 
 def _llms_full():
     """llms.txt plus every tool's full contract, read from the live tool list so it cannot drift."""
-    out = [_LLMS_TXT, "", "## Reference pages", "",
-           "https://vetagent.dev/honeypot-check  a free honeypot check for one token address",
-           "https://vetagent.dev/api      how to call it over MCP or HTTP, and every field",
-           "https://vetagent.dev/tools/find-new-hot-pools   how to shortlist trending pools and check a token on the requested network",
-           "https://vetagent.dev/unknown  what unknown means, and when to retry or abstain",
-           "https://vetagent.dev/method   how accuracy is measured, including the worst numbers",
-           "", "## Tool reference (generated from the server's tools/list)", ""]
+    out = [_LLMS_TXT, "## Tool reference (generated from the server's tools/list)", ""]
     for tool in mcp_server.TOOLS:
         out.append("### %s" % tool["name"])
         out.append("")
@@ -210,6 +205,15 @@ addresses.
 Free tier, paid tiers for volume and SLA. Takes no referral fees, no order
 flow, and no payment from token projects — revenue that correlated with
 saying "low risk" would destroy the only asset the tool has.
+
+## Reference pages
+
+https://vetagent.dev/honeypot-check  a free honeypot check for one token address
+https://vetagent.dev/api      how to call it over MCP or HTTP, and every field
+https://vetagent.dev/tools/find-new-hot-pools   how to shortlist trending pools and check a token on the requested network
+https://vetagent.dev/unknown  what unknown means, and when to retry or abstain
+https://vetagent.dev/method   how accuracy is measured, including the worst numbers
+https://vetagent.dev/about    who maintains VetAgent, what it checks, and how to report a wrong verdict
 """
 
 # Privacy policy, inlined instead of a separate file because it has to be reachable

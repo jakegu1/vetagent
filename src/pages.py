@@ -43,6 +43,7 @@ _CSS = """
 
 _NAV = ('<nav><a href="/">VetAgent</a><a href="/api">API</a><a href="/unknown">unknown</a>'
         '<a href="/method">Method</a><a href="/honeypot-check">Honeypot checker</a>'
+        '<a href="/about">About</a>'
         '<a href="https://github.com/jakegu1/vetagent">GitHub</a></nav>')
 
 
@@ -1177,5 +1178,54 @@ DISCOVERY_HTML = _page(
     "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"}}""",
     extra_css=_DISCOVERY_CSS)
 
+# ------------------------------------------------------------------ /about
+
+_ABOUT_BODY = """
+<h1>About VetAgent</h1>
+<p class="lede">VetAgent is a free pre-trade token risk check for AI agents.</p>
+<p>Call <code>assess_token_risk</code> over <a href="/api">MCP or HTTP</a> with a
+token address and, when available, its network. The response includes a risk level
+(<code>low</code>, <code>medium</code>, <code>high</code> or <code>unknown</code>),
+the signals behind it and any gaps in the evidence.</p>
+
+<h2>How to use the result</h2>
+<p>A VetAgent report is not financial advice, not a security audit and does not
+guarantee that a token is safe or sellable. <a href="/unknown"><code>unknown</code></a>
+means a critical check could not run. Pause the decision until you have the
+missing evidence.</p>
+
+<h2>How we measure accuracy</h2>
+<p>The <a href="/method">method page</a> explains how we compare verdicts with
+independently labeled examples and where the tool falls short. The repository
+publishes the <a href="https://raw.githubusercontent.com/jakegu1/vetagent/master/bench/results.md">benchmark results</a>
+and the <a href="https://raw.githubusercontent.com/jakegu1/vetagent/master/bench/run_benchmark.py">harness that produces them</a>.</p>
+
+<h2>Who maintains VetAgent</h2>
+<p>The <a href="https://github.com/jakegu1/vetagent">VetAgent project</a> maintains
+this site and its software. VetAgent at vetagent.dev is a pre-trade token
+risk check for AI agents and is not affiliated with other products or services
+that use the VetAgent name.</p>
+<p>If a verdict looks wrong, <a href="https://github.com/jakegu1/vetagent/issues">open a GitHub issue</a>
+or email <a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>.</p>
+"""
+
+ABOUT_HTML = _page(
+    "/about", "About VetAgent | Token Risk Checks for AI Agents",
+    "Meet the VetAgent project, learn how it measures token risk, and see where to report a wrong verdict.",
+    _ABOUT_BODY,
+    json.dumps({
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": "VetAgent",
+        "url": "https://vetagent.dev/",
+        "logo": "https://raw.githubusercontent.com/jakegu1/vetagent/master/assets/logo-400.png",
+        "sameAs": [
+            "https://github.com/jakegu1/vetagent",
+            "https://glama.ai/mcp/connectors/dev.vetagent/vetagent",
+        ],
+    }),
+)
+
 PAGES = {"/api": API_HTML, "/unknown": UNKNOWN_HTML, "/method": METHOD_HTML,
-         "/honeypot-check": CHECK_HTML, "/tools/find-new-hot-pools": DISCOVERY_HTML}
+         "/honeypot-check": CHECK_HTML, "/tools/find-new-hot-pools": DISCOVERY_HTML,
+         "/about": ABOUT_HTML}
