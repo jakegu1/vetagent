@@ -926,7 +926,7 @@ def test_about_identifies_vetagent_in_served_html():
     check("About identifies the Organization and its own site",
           organization.get("@type") == "Organization" and organization.get("name") == "VetAgent"
           and organization.get("url") == origin + "/"
-          and organization.get("logo") == origin + "/og.png"
+          and organization.get("logo") == "https://raw.githubusercontent.com/jakegu1/vetagent/master/assets/logo-400.png"
           and "https://github.com/jakegu1/vetagent" in organization.get("sameAs", []))
     check("About explains limitations and provides evidence and feedback links", all(
         part in body.lower() for part in (

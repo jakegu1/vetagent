@@ -1218,7 +1218,7 @@ ABOUT_HTML = _page(
         "@type": "Organization",
         "name": "VetAgent",
         "url": "https://vetagent.dev/",
-        "logo": "https://vetagent.dev/og.png",
+        "logo": "https://raw.githubusercontent.com/jakegu1/vetagent/master/assets/logo-400.png",
         "sameAs": [
             "https://github.com/jakegu1/vetagent",
             "https://glama.ai/mcp/connectors/dev.vetagent/vetagent",
