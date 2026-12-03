@@ -1,17 +1,17 @@
 {
- "window_start": "2026-11-25T03:33:19Z",
- "window_end": "2026-12-02T03:33:19Z",
+ "window_start": "2026-11-26T08:15:21Z",
+ "window_end": "2026-12-03T08:15:21Z",
  "counts": {
-  "low": 23,
-  "medium": 11,
-  "high": 21,
-  "unknown": 1144
+  "low": 19,
+  "medium": 6,
+  "high": 22,
+  "unknown": 1361
  },
  "excluded_clients": [
   "vetagent-ci-smoke"
  ],
  "unknown_why": {
-  "coverage|sellability:no record": 1067,
+  "coverage|sellability:no record": 1284,
   "coverage|sellability:simulation failed": 54,
   "coverage|sellability:chain not covered": 9,
   "coverage|liquidity:unpriced|sellability:no record": 8,
@@ -24,7 +24,7 @@
  "high_why": {
   "driver=liquidity|sellability:no record": 7,
   "driver=drained|sellability:no record": 7,
-  "driver=impersonation|sellability:no record": 5,
+  "driver=impersonation|sellability:no record": 6,
   "driver=honeypot": 1,
   "driver=impersonation": 1
  }
