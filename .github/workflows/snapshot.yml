@@ -16,7 +16,12 @@ on:
     # existed -- but width can, and the dead cohort the benchmark needs grows with pools
     # recorded x days elapsed. A pool that launches and dies between two daily passes is
     # never seen at all, and those are exactly the samples worth having.
-    - cron: "23 2,8,14,20 * * *"
+    - cron: "23 2 * * *"
+    - cron: "23 8 * * *"
+    - cron: "23 14 * * *"
+    - cron: "23 20 * * *"
+    # A second opportunity within each slot when the primary trigger was missed.
+    - cron: "47 5,11,17,23 * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,7 +32,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      collect: ${{ steps.slot.outputs.collect }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bench/*.py
+            /bench/snapshots/runs-*.ndjson
+      - name: Check this slot against the latest committed observations
+        id: slot
+        run: |
+          collect=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            collect=$(python3 bench/snapshot_health.py --collection-due)
+          fi
+          echo "trigger=$GITHUB_EVENT_NAME cron=$SCHEDULE ref=$(git rev-parse HEAD) collect=$collect"
+          echo "collect=$collect" >> "$GITHUB_OUTPUT"
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
   collect:
+    needs: plan
+    if: needs.plan.outputs.collect == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -36,6 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.ref }}
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

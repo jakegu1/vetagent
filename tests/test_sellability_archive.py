@@ -837,8 +837,13 @@ def test_snapshot_workflow_preserves_failures_then_reports_current_coverage():
     check("an old healthy pass cannot override this collection's failed outcome",
           "POOL_COLLECTION_OUTCOME: ${{ steps.collect_pools.outcome }}" in health
           and '"$POOL_COLLECTION_OUTCOME" != "success"' in health and "exit 1" in health)
-    check("the original four daily schedule slots and job timeout remain",
-          'cron: "23 2,8,14,20 * * *"' in wf and "timeout-minutes: 25" in wf)
+    check("each original UTC collection slot has its own trigger and a later retry",
+          all('cron: "23 %d * * *"' % hour in wf for hour in (2, 8, 14, 20))
+          and 'cron: "47 5,11,17,23 * * *"' in wf and "timeout-minutes: 25" in wf)
+    check("scheduled opportunities share a serialized, current-ref due check",
+          "group: snapshot" in wf and "cancel-in-progress: false" in wf
+          and "ref: ${{ github.ref }}" in wf and "--collection-due" in wf
+          and "needs: plan" in wf and "needs.plan.outputs.collect == 'true'" in wf)
 
 
 # T-020 named change (a): additive real-fetcher absolute-attempt tests.
@@ -2440,10 +2445,48 @@ def test_snapshot_freshness_workflow_runs_last_always_and_cannot_swallow_failure
           and steps.index("Commit") < steps.index("Regenerate the pages that quote it") < len(steps) - 1)
     check("health still executes when an earlier observer step failed",
           re.search(r"^        if: always\(\)$", health, re.M) is not None)
+    check("health reads the latest committed manifests and fails if it cannot fetch them",
+          'git fetch --no-tags origin "$GITHUB_REF_NAME"' in health
+          and 'git restore --source=FETCH_HEAD' in health and "runs-*.ndjson" in health)
     check("the health command uses twelve hours and its exit cannot be swallowed",
-          re.search(r"^        run: python bench/snapshot_health\.py --max-age-hours 12$", health, re.M)
-          is not None and "continue-on-error" not in health and "||" not in health
+          health.rstrip().endswith("python bench/snapshot_health.py --max-age-hours 12")
+          and "continue-on-error" not in health and "||" not in health
           and len(re.findall(r"^        run:", health, re.M)) == 1)
+
+
+def test_snapshot_schedule_decides_from_observation_time_across_utc_midnight():
+    from datetime import datetime, timezone
+    import tempfile
+    module = _freshness_module()
+    due = getattr(module, "collection_due", None)
+    check("scheduled collection has a slot decision", callable(due))
+    if not callable(due):
+        return
+    for name, now, latest, expected in (
+        ("new primary", "02T02:23", "02T02:22", True),
+        ("exact slot", "02T02:23", "02T02:23", False),
+        ("retry already covered", "02T05:47", "02T04:44", False),
+        ("missed primary", "02T05:47", "01T20:30", True),
+        ("previous UTC day", "03T00:10", "02T22:00", False),
+        ("no archive", "02T05:47", None, True),
+    ):
+        moment = datetime.fromisoformat("2026-12-" + now).replace(tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            if latest:
+                _freshness_write(tmp, _snapshot_manifest("2026-12-" + latest + ":00+00:00"))
+            check(name, due(tmp, now=moment) is expected)
+    moment = datetime.fromisoformat("2026-12-03T11:00:00+00:00")
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = _snapshot_manifest("2026-12-02T05:50:00+00:00")
+        rows += _snapshot_manifest("2026-12-03T10:18:00+00:00")
+        _freshness_write(tmp, rows)
+        result = module.report(tmp, now=moment)
+        gap = result.get("preceding_gap", {})
+        check("a fresh complete pass still reports the preceding lost interval",
+              result["status"] == "healthy" and gap.get("from") == "2026-12-02T05:50:00+00:00"
+              and gap.get("hours") == 28 + 28 / 60)
+        _freshness_write(tmp, _snapshot_manifest("2026-12-03T10:18:00+00:00", outcome="http_429"))
+        check("a partial observation does not claim its slot", due(tmp, now=moment))
 
 
 def test_snapshot_health_legacy_history_does_not_mask_current_pass():
