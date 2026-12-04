@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VetAgent brand assets</title>
+<link rel="stylesheet" href="../tokens.css">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--va-bg); color: var(--va-text); font: 1rem/1.5 var(--va-font-body) }
+  main { max-width: 68rem; padding: clamp(1rem,4vw,3rem); margin: auto }
+  h1 { margin: 0; font-size: clamp(2rem,5vw,3rem); letter-spacing: -.04em }
+  p { margin: 0 0 2rem; color: var(--va-muted) }
+  h2 { margin: 2rem 0 .65rem; font-size: 1.1rem }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap: 1rem }
+  figure { margin: 0 }
+  .sample { display: grid; place-items: center; height: 9rem; border-radius: var(--va-radius-sm) }
+  .light { background: var(--va-mist); border: 1px solid var(--va-input-border) }
+  .dark { background: var(--va-obsidian); border: 1px solid var(--va-input-border) }
+  .sample img { width: min(65%,16rem); height: auto }
+  .strip { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 2rem; padding: 1rem 0 }
+  figcaption { padding: .4rem 0; color: var(--va-muted); font-size: .875rem }
+  .native img { display: block }
+  .card { width: 100%; height: auto; display: block; border-radius: var(--va-radius-sm) }
+</style>
+</head>
+<body>
+<main>
+  <h1>VetAgent brand assets</h1>
+  <p>Brand kit 1.0 · Master mark V1.1</p>
+  <h2>Horizontal logo</h2>
+  <section class="grid" aria-label="Background adaptations">
+    <figure><div class="sample light"><img src="../logos/lockup-on-light.svg" alt="VetAgent"></div><figcaption>On a light background</figcaption></figure>
+    <figure><div class="sample dark"><img src="../logos/lockup-on-dark.svg" alt="VetAgent"></div><figcaption>On a dark background</figcaption></figure>
+  </section>
+  <h2>Browser and app icons</h2>
+  <div class="strip native">
+    <figure><img src="../icons/favicon-16.png" width="16" height="16" alt="VetAgent at 16 pixels"><figcaption>16 px</figcaption></figure>
+    <figure><img src="../icons/favicon-32.png" width="32" height="32" alt="VetAgent at 32 pixels"><figcaption>32 px</figcaption></figure>
+    <figure><img src="../icons/favicon-48.png" width="48" height="48" alt="VetAgent at 48 pixels"><figcaption>48 px</figcaption></figure>
+    <figure><img src="../icons/apple-touch-icon.png" width="72" height="72" alt="VetAgent touch icon"><figcaption>Apple touch</figcaption></figure>
+    <figure><img src="../icons/icon-192.png" width="72" height="72" alt="VetAgent mask-safe icon"><figcaption>Web app</figcaption></figure>
+    <figure><img src="../icons/social-avatar.png" width="72" height="72" alt="VetAgent profile avatar"><figcaption>Social profile</figcaption></figure>
+  </div>
+  <h2>Share images</h2>
+  <section class="grid" aria-label="Social cards">
+    <figure><img class="card" src="../../assets/og-preview.png" width="1200" height="630" alt="VetAgent social card"><figcaption>Website and X · 1200 × 630</figcaption></figure>
+    <figure><img class="card" src="../social/github-preview.png" width="1280" height="640" alt="VetAgent GitHub card"><figcaption>GitHub · 1280 × 640</figcaption></figure>
+  </section>
+</main>
+</body>
+</html>

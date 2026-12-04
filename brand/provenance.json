@@ -1,0 +1,27 @@
+{
+  "brandVersion": "1.0",
+  "markVersion": "V1.1",
+  "archiveSha256": "7c65b93b6c9d6ba1a92e9f9b3dea7c67848800bce28106cd530941f638dd87e6",
+  "corePaletteSha256": "fc92e3de8e31e93c740410f7d23e2f60d97fd8cea9ed902a1d37a5191c956f35",
+  "geometry": {
+    "mark": {
+      "file": "brand/master/brand-mark.svg",
+      "inputMember": "master/brand-mark.svg",
+      "originalSha256": "8163a055a8e2f79696fc742e34f1152cea379954443fe095734ead6a1f8ecc71",
+      "viewBox": "0 0 300 200",
+      "pathSha256": [
+        "582de1737e40e70bdd367a0148e174699af1c83cdffe12e565345ee0ce2089a9",
+        "5ab9fce79ba635e16992f19ccd938d5017f361d3b8529b05491f196dc90c4d93"
+      ]
+    },
+    "wordmark": {
+      "file": "brand/master/wordmark.svg",
+      "inputMember": "logos/wordmark-dark.svg",
+      "originalSha256": "ee3f4401ce0af4c776edaff435af6e8ed8eff9f71d37dd28fba2ced6d80bab1f",
+      "viewBox": "0 0 468.623 96.000",
+      "pathSha256": [
+        "ab7db05156fab458dab8e328493aa0cf26bbb79cdfde85b821d1c31eb390a0e4"
+      ]
+    }
+  }
+}

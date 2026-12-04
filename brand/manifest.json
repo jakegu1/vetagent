@@ -1,0 +1,359 @@
+{
+  "brand": "VetAgent",
+  "brandVersion": "1.0",
+  "masterMarkVersion": "V1.1",
+  "sources": {
+    "mark": "brand/master/brand-mark.svg",
+    "wordmark": "brand/master/wordmark.svg",
+    "tokens": "brand/tokens.json",
+    "provenance": "brand/provenance.json"
+  },
+  "colors": {
+    "obsidian": "tokens.json#/brand/obsidian",
+    "mint": "tokens.json#/brand/mint",
+    "mist": "tokens.json#/brand/mist",
+    "slate": "tokens.json#/brand/slate"
+  },
+  "typography": {
+    "wordmark": "Owner-supplied outlines based on Inter Display ExtraBold",
+    "userInterface": "tokens.json#/font"
+  },
+  "commands": {
+    "install": "npm --prefix brand ci --ignore-scripts --no-audit --no-fund",
+    "generate": "npm --prefix brand run generate",
+    "check": "npm --prefix brand run check"
+  },
+  "preview": "brand/previews/index.html",
+  "runtimeModule": "src/brand_assets.py",
+  "dimensions": "Width and height in pixels for raster output, viewBox units for vectors; ICO lists its frames.",
+  "assets": [
+    {
+      "file": "brand/master/brand-mark.svg",
+      "status": "source geometry",
+      "purpose": "Authoritative guardian and Mint gate paths",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        300,
+        200
+      ]
+    },
+    {
+      "file": "brand/master/wordmark.svg",
+      "status": "source geometry",
+      "purpose": "Authoritative outlined lettering",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        468.623,
+        96
+      ]
+    },
+    {
+      "file": "brand/logos/mark-on-light.svg",
+      "status": "generated",
+      "purpose": "brand mark",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        300,
+        200
+      ],
+      "url": "/brand/mark-on-light.svg"
+    },
+    {
+      "file": "brand/logos/wordmark-on-light.svg",
+      "status": "generated",
+      "purpose": "outlined wordmark",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        468.623,
+        96
+      ]
+    },
+    {
+      "file": "brand/logos/lockup-on-light.svg",
+      "status": "generated",
+      "purpose": "horizontal logo",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        489.127,
+        120
+      ],
+      "url": "/brand/lockup-on-light.svg"
+    },
+    {
+      "file": "brand/logos/stacked-on-light.svg",
+      "status": "generated",
+      "purpose": "stacked logo",
+      "background": "light",
+      "format": "svg",
+      "dimensions": [
+        214.786,
+        204
+      ]
+    },
+    {
+      "file": "brand/logos/mark-on-dark.svg",
+      "status": "generated",
+      "purpose": "brand mark",
+      "background": "dark",
+      "format": "svg",
+      "dimensions": [
+        300,
+        200
+      ],
+      "url": "/brand/mark-on-dark.svg"
+    },
+    {
+      "file": "brand/logos/wordmark-on-dark.svg",
+      "status": "generated",
+      "purpose": "outlined wordmark",
+      "background": "dark",
+      "format": "svg",
+      "dimensions": [
+        468.623,
+        96
+      ]
+    },
+    {
+      "file": "brand/logos/lockup-on-dark.svg",
+      "status": "generated",
+      "purpose": "horizontal logo",
+      "background": "dark",
+      "format": "svg",
+      "dimensions": [
+        489.127,
+        120
+      ],
+      "url": "/brand/lockup-on-dark.svg"
+    },
+    {
+      "file": "brand/logos/stacked-on-dark.svg",
+      "status": "generated",
+      "purpose": "stacked logo",
+      "background": "dark",
+      "format": "svg",
+      "dimensions": [
+        214.786,
+        204
+      ]
+    },
+    {
+      "file": "brand/icons/social-avatar.svg",
+      "status": "generated",
+      "purpose": "Square profile image",
+      "background": "self-contained",
+      "format": "svg",
+      "dimensions": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "file": "brand/icons/app.svg",
+      "status": "generated",
+      "purpose": "Opaque app icon with mask-safe artwork",
+      "background": "self-contained",
+      "format": "svg",
+      "dimensions": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "file": "brand/icons/social-avatar.png",
+      "status": "generated",
+      "purpose": "Social profile",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "file": "brand/icons/mcp-icon.png",
+      "status": "generated",
+      "purpose": "MCP directory profile",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        512,
+        512
+      ],
+      "url": "/brand/mcp-icon.png"
+    },
+    {
+      "file": "assets/logo-400.png",
+      "status": "generated",
+      "purpose": "Organization and existing directory image",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        400,
+        400
+      ],
+      "url": "/brand/logo-400.png"
+    },
+    {
+      "file": "brand/icons/apple-touch-icon.png",
+      "status": "generated",
+      "purpose": "Apple touch icon",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        180,
+        180
+      ],
+      "url": "/apple-touch-icon.png"
+    },
+    {
+      "file": "brand/icons/icon-192.png",
+      "status": "generated",
+      "purpose": "Web app manifest",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        192,
+        192
+      ],
+      "url": "/brand/icon-192.png"
+    },
+    {
+      "file": "brand/icons/icon-512.png",
+      "status": "generated",
+      "purpose": "Web app manifest",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        512,
+        512
+      ],
+      "url": "/brand/icon-512.png"
+    },
+    {
+      "file": "brand/icons/favicon.svg",
+      "status": "generated",
+      "purpose": "Browser tab",
+      "background": "self-contained",
+      "format": "svg",
+      "dimensions": [
+        512,
+        512
+      ],
+      "url": "/favicon.svg"
+    },
+    {
+      "file": "brand/icons/favicon-16.png",
+      "status": "generated",
+      "purpose": "Native-size favicon proof",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        16,
+        16
+      ]
+    },
+    {
+      "file": "brand/icons/favicon-32.png",
+      "status": "generated",
+      "purpose": "Native-size favicon proof",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        32,
+        32
+      ]
+    },
+    {
+      "file": "brand/icons/favicon-48.png",
+      "status": "generated",
+      "purpose": "Native-size favicon proof",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        48,
+        48
+      ]
+    },
+    {
+      "file": "brand/icons/favicon.ico",
+      "status": "generated",
+      "purpose": "Legacy browser tab",
+      "background": "self-contained",
+      "format": "ico",
+      "dimensions": [
+        [
+          16,
+          16
+        ],
+        [
+          32,
+          32
+        ],
+        [
+          48,
+          48
+        ]
+      ],
+      "url": "/favicon.ico"
+    },
+    {
+      "file": "brand/social/og-image.svg",
+      "status": "generated",
+      "purpose": "Open Graph and X large card",
+      "background": "self-contained",
+      "format": "svg",
+      "dimensions": [
+        1200,
+        630
+      ]
+    },
+    {
+      "file": "assets/og-preview.png",
+      "status": "generated",
+      "purpose": "Open Graph and X large card",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        1200,
+        630
+      ],
+      "url": "/og.png"
+    },
+    {
+      "file": "brand/social/github-preview.svg",
+      "status": "generated",
+      "purpose": "GitHub repository social preview",
+      "background": "self-contained",
+      "format": "svg",
+      "dimensions": [
+        1280,
+        640
+      ]
+    },
+    {
+      "file": "brand/social/github-preview.png",
+      "status": "generated",
+      "purpose": "GitHub repository social preview",
+      "background": "self-contained",
+      "format": "png",
+      "dimensions": [
+        1280,
+        640
+      ]
+    },
+    {
+      "file": "brand/tokens.css",
+      "status": "generated",
+      "purpose": "Theme, interaction and risk variables",
+      "background": "both",
+      "format": "css",
+      "dimensions": null,
+      "url": "/brand/tokens.css"
+    }
+  ]
+}

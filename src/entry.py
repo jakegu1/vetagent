@@ -12,9 +12,8 @@ from urllib.parse import parse_qsl, urlparse, urlsplit
 
 from workers import Response, WorkerEntrypoint
 
-import assessment_ui
+import brand_assets
 import mcp_server
-import og_image
 import pages
 import risk
 import snapshot_backup
@@ -220,19 +219,8 @@ https://vetagent.dev/about    who maintains VetAgent, what it checks, and how to
 # Privacy policy, inlined instead of a separate file because it has to be reachable
 # forever — directory reviews fetch this URL directly, and a 404 is an instant
 # rejection.
-_PRIVACY_HTML = """<!doctype html>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VetAgent - Privacy</title>
-<style>
- body{max-width:44rem;margin:0 auto;padding:3rem 1.25rem;line-height:1.7;
-   font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-   background:#0d1117;color:#c9d1d9}
- h1{color:#e6edf3;font-size:1.9rem;margin:0 0 .4rem}
- h2{color:#e6edf3;font-size:1.05rem;margin:2rem 0 .5rem}
- a{color:#58a6ff} code{background:#161b22;padding:.1rem .35rem;border-radius:4px}
- .sub{color:#8b949e;margin:0 0 2rem}
-</style>
+_PRIVACY_HTML = pages.render_page("/privacy", "VetAgent - Privacy",
+    "What VetAgent records and which providers receive a token or pool address.", """
 <h1>Privacy</h1>
 <p class="sub">VetAgent &middot; last updated 2026-11-26</p>
 
@@ -337,25 +325,14 @@ read as low risk.</p>
 none, and this page explains why): <a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>.
 Anything public &mdash; bugs, a verdict you disagree with &mdash; is better as an issue at
 <a href="https://github.com/jakegu1/vetagent">github.com/jakegu1/vetagent</a>.</p>
-"""
+""")
 
 # Directories that list a service ask for a terms URL alongside the privacy URL, and
 # until now there was nothing to give them. Writing one is also the honest thing: this
 # endpoint tells people whether to risk money, so the limits of what it claims should be
 # stated somewhere they can point at, not only in a README section.
-_TERMS_HTML = """<!doctype html>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VetAgent - Terms</title>
-<style>
- body{max-width:44rem;margin:0 auto;padding:3rem 1.25rem;line-height:1.7;
-   font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-   background:#0d1117;color:#c9d1d9}
- h1{color:#e6edf3;font-size:1.9rem;margin:0 0 .4rem}
- h2{color:#e6edf3;font-size:1.05rem;margin:2rem 0 .5rem}
- a{color:#58a6ff} code{background:#161b22;padding:.1rem .35rem;border-radius:4px}
- .sub{color:#8b949e;margin:0 0 2rem}
-</style>
+_TERMS_HTML = pages.render_page("/terms", "VetAgent - Terms",
+    "Terms of use and limits of the VetAgent risk assessment service.", """
 <h1>Terms of use</h1>
 <p class="sub">VetAgent &middot; last updated 2026-09-08</p>
 
@@ -404,7 +381,14 @@ taken offline rather than left to rot.</p>
 <p><a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>, or an issue at
 <a href="https://github.com/jakegu1/vetagent">github.com/jakegu1/vetagent</a>.
 See also the <a href="/privacy">privacy page</a>.</p>
-"""
+""")
+
+_WEB_MANIFEST = json.dumps({
+    "id": "/", "name": "VetAgent", "short_name": "VetAgent", "start_url": "/", "scope": "/",
+    "display": "browser",
+    "icons": [{"src": "/brand/icon-%d.png" % size, "sizes": "%dx%d" % (size, size),
+               "type": "image/png", "purpose": "any maskable"} for size in (192, 512)],
+})
 
 # OpenAI's plugin directory verifies domain ownership by fetching a token from this path,
 # and requires that the endpoint return **only** that plugin's token. The token is issued
@@ -870,7 +854,7 @@ class Default(WorkerEntrypoint):
                     # `X-MCP-Client` tag shipped keeps arriving as an anonymous browser,
                     # which is the one bucket the usage gate cannot attribute. Correctness
                     # of the measurement beats one round trip on a 19 KiB page.
-                    return Response(assessment_ui.render_landing(f.read(), LANDING_CLIENT),
+                    return Response(pages.render_landing(f.read(), LANDING_CLIENT),
                                     headers={"content-type": "text/html",
                                              "cache-control": "no-cache"},
                                     status=200)
@@ -917,10 +901,14 @@ class Default(WorkerEntrypoint):
         if path in pages.PAGES:
             return Response(pages.PAGES[path],
                             headers={"content-type": "text/html; charset=utf-8"}, status=200)
-        if path == "/og.png":
-            return Response(og_image.PNG, headers={"content-type": "image/png",
-                                                   "cache-control": "public, max-age=86400"},
-                            status=200)
+        asset = (("application/manifest+json; charset=utf-8", _WEB_MANIFEST)
+                 if path == "/site.webmanifest" else brand_assets.get_asset(path))
+        if asset is not None:
+            if request.method not in ("GET", "HEAD"):
+                return Response("", headers={"allow": "GET, HEAD"}, status=405)
+            media_type, content = asset
+            return Response(None if request.method == "HEAD" else content, status=200,
+                            headers={"content-type": media_type, "cache-control": "public, max-age=3600"})
         if path == "/llms-full.txt":
             return Response(_llms_full(), headers={"content-type": "text/plain; charset=utf-8"},
                             status=200)
