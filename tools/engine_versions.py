@@ -1532,6 +1532,7 @@ def workflow_dispatch_contract(text):
         "owner_page", "gates_get_reviewed", "experiment_d_deadline", "backlog", "rounds")}
     require(all(original.count(command) == 1 for command in retired), "source_mismatch")
     expected = [replacements.get(command, command) for command in original if command not in retired]
+    expected.append("python tests/test_snapshot_backup.py")
     actual, refused = parser.steps_from_workflow(text)
     commands = [command for _, command in actual]
     status = "registered" if not refused and commands == expected else "registration_pending" if not refused and commands == original else "invalid"

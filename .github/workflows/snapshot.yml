@@ -23,6 +23,11 @@ on:
     # A second opportunity within each slot when the primary trigger was missed.
     - cron: "47 5,11,17,23 * * *"
   workflow_dispatch:
+    inputs:
+      backup:
+        description: "Independent fallback: recheck current-slot coverage before collecting"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -47,17 +52,25 @@ jobs:
           sparse-checkout: |
             /bench/*.py
             /bench/snapshots/runs-*.ndjson
+            /src/snapshot_schedule.py
       - name: Check this slot against the latest committed observations
         id: slot
         run: |
           collect=true
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+          if [ "$BACKUP" = true ]; then
+            if [ "$GITHUB_REF" != refs/heads/master ]; then
+              echo "::error::Snapshot backup requires master."
+              exit 1
+            fi
+            collect=$(python3 bench/snapshot_health.py --backup-due)
+          elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
             collect=$(python3 bench/snapshot_health.py --collection-due)
           fi
           echo "trigger=$GITHUB_EVENT_NAME cron=$SCHEDULE ref=$(git rev-parse HEAD) collect=$collect"
           echo "collect=$collect" >> "$GITHUB_OUTPUT"
         env:
           SCHEDULE: ${{ github.event.schedule }}
+          BACKUP: ${{ inputs.backup }}
   collect:
     needs: plan
     if: needs.plan.outputs.collect == 'true'
@@ -81,6 +94,13 @@ jobs:
         id: collect_pools
         continue-on-error: true
         run: python bench/snapshot.py --pages 5 --sellability 0 --request-gap 12.1
+
+      # Derived from the preserved manifests with the existing coverage validator.
+      # A failed summary must not prevent the raw observations from being committed.
+      - name: Publish complete-pass marker
+        if: ${{ always() && steps.collect_pools.outcome != 'skipped' }}
+        continue-on-error: true
+        run: python bench/snapshot_health.py --write-backup-marker
 
       - name: Commit pools
         if: ${{ always() && steps.collect_pools.outcome != 'skipped' }}
