@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- BRAND_HEAD -->
 <title>VetAgent — Pre-trade token risk check for AI agents</title>
 <meta name="description" content="Check token risk across 8 chains. Sell simulations cover Ethereum, BSC and Base. No API key.">
 <link rel="canonical" href="https://vetagent.dev/">
@@ -28,7 +29,7 @@
   "description": "MCP server that assesses crypto token risk before an AI agent trades. Checks liquidity depth, pair age and same-ticker impersonation on all eight chains; sell simulation (honeypot), buy/sell/transfer taxes and contract open-source status on Ethereum, BSC and Base; the mint/freeze authority and the Token-2022 extensions on Solana. No sell test runs on Solana or on polygon, arbitrum, optimism and avalanche, so those answer unknown rather than low. Returns low/medium/high/unknown with the signals behind it.",
   "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
   "url": "https://vetagent.dev/",
-  "softwareVersion": "0.2.1",
+  "softwareVersion": "0.2.2",
   "license": "https://github.com/jakegu1/vetagent/blob/master/LICENSE",
   "codeRepository": "https://github.com/jakegu1/vetagent",
   "featureList": "assess_token_risk, get_token_liquidity, find_new_hot_pools, MCP streamable-http, published accuracy benchmark"
@@ -54,21 +55,17 @@
 </script>
 
 <style>
- :root{
-   --bg:#0B1110; --panel:#111917; --panel-2:#0D1514; --line:#1E2B29;
-   --txt:#DDE7E4; --dim:#8AA09C; --accent:#3FBFAA; --accent-dim:#1B4740;
-   --ok:#4FB183; --warn:#D2A03F; --crit:#E0736A;
- }
+ /* BRAND_CSS */
  *{box-sizing:border-box;margin:0;padding:0}
  body{background:var(--bg);color:var(--txt);line-height:1.65;
-   font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+   font-family:var(--va-font-body);
    -webkit-font-smoothing:antialiased}
  .wrap{max-width:940px;margin:0 auto;padding:40px 22px 80px}
  a{color:var(--accent)}
  code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
- code{background:#16211F;padding:2px 6px;border-radius:4px;color:var(--accent)}
+ code{background:var(--panel-2);padding:2px 6px;border-radius:4px;color:var(--txt);overflow-wrap:anywhere}
  pre{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;
-   padding:15px;overflow-x:auto;font-size:13px;color:#C4D4D0}
+   padding:15px;overflow-x:auto;font-size:13px;color:var(--txt)}
  pre code{background:none;color:inherit;padding:0}
  h1{font-size:clamp(30px,5vw,42px);line-height:1.15;letter-spacing:-.02em;margin:14px 0 12px;
    text-wrap:balance}
@@ -76,9 +73,7 @@
  h3{font-size:15px;margin:14px 0 6px}
  .sub{color:var(--dim);font-size:18px;max-width:60ch}
  header{border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}
- .brand{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--dim)}
- .tag{background:var(--accent-dim);color:var(--accent);font-weight:600;
-   padding:2px 9px;border-radius:20px;font-size:11px;letter-spacing:.06em}
+ .brand{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:14px;color:var(--dim)}
  .pills{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px}
  .pill{background:var(--panel);border:1px solid var(--line);border-radius:20px;
    padding:4px 12px;font-size:12.5px;color:var(--dim)}
@@ -86,31 +81,30 @@
    padding:22px;margin:20px 0}
  .url{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;
    padding:12px 15px;font-family:ui-monospace,Menlo,monospace;font-size:14px;
-   color:var(--ok);word-break:break-all}
+   color:var(--txt);word-break:break-all}
  .listing-links{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:13.5px;color:var(--dim)}
  .listing-links p+p{margin-top:5px}
  .listing-links strong{color:var(--txt);font-weight:600}
  .listing-links a{display:inline-block;padding-block:3px;text-underline-offset:3px}
  .listing-links .listing-note{font-size:12.5px;max-width:70ch;margin-top:7px}
- .listing-links a:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px}
+ .listing-links a:focus-visible{border-radius:2px}
  table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}
  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
  th{color:var(--dim);font-weight:600;font-size:12px;letter-spacing:.05em;text-transform:uppercase}
  tbody tr:last-child td{border-bottom:none}
  .num{font-family:ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
- .low{color:var(--ok)} .med{color:var(--warn)} .high{color:var(--crit)} .unk{color:var(--dim)}
+ .low{color:var(--ok)} .med{color:var(--warn)} .high{color:var(--crit)} .unk{color:var(--va-risk-unknown)}
  footer{border-top:1px solid var(--line);margin-top:48px;padding-top:22px;
    color:var(--dim);font-size:13px}
  /* demo */
  .demo-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
- .demo-row input{flex:1 1 340px;background:var(--panel-2);border:1px solid var(--line);
+ .demo-row input{min-width:0;flex:1 1 340px;background:var(--panel-2);border:1px solid var(--va-input-border);
    color:var(--txt);border-radius:8px;padding:11px 13px;font-size:13px;
    font-family:ui-monospace,Menlo,monospace}
- .demo-row input:focus,.demo-row select:focus{outline:2px solid var(--accent);outline-offset:1px}
  .network-field{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim)}
- .network-field select{background:var(--panel-2);color:var(--txt);border:1px solid var(--line);
+ .network-field select{background:var(--panel-2);color:var(--txt);border:1px solid var(--va-input-border);
    border-radius:8px;padding:11px 8px;font:inherit}
- .demo-row button{background:var(--accent);color:#062320;border:none;border-radius:8px;
+ .demo-row button{background:var(--va-action-bg);color:var(--va-action-text);border:none;border-radius:8px;
    padding:11px 22px;font-weight:700;font-size:14px;cursor:pointer}
  .demo-row button:disabled{opacity:.5;cursor:default}
  .samples{font-size:12.5px;color:var(--dim);margin-bottom:14px}
@@ -124,7 +118,6 @@
  .known-address-balances code{overflow-wrap:anywhere}
  .liquidity-history button{background:none;border:0;color:var(--accent);padding:4px 0;
    font:inherit;text-decoration:underline;cursor:pointer}
- button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
  .vhead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
  .vlevel{font-size:26px;font-weight:800;letter-spacing:-.02em}
  .vmeta{color:var(--dim);font-size:13px}
@@ -150,7 +143,7 @@
 <div class="wrap">
 
 <header>
-  <div class="brand"><span class="tag">MCP</span><strong style="color:var(--txt);font-size:16px">VetAgent</strong>
+  <div class="brand"><!-- BRAND_LINK -->
     <span>token risk intelligence</span></div>
   <h1>Your agent reads an address and buys.<br>This is the brake.</h1>
   <p class="sub">Check a token address before acting on a pool alert. VetAgent reports liquidity
@@ -378,7 +371,8 @@
 </div>
 
 <footer>
-  <p><strong style="color:var(--txt)">VetAgent</strong> · MIT ·
+  <!-- BRAND_LINK -->
+  <p>MIT · <a href="/about">About</a> ·
   <a href="/api">API</a> ·
   <a href="/unknown">what unknown means</a> ·
   <a href="/method">method</a> ·

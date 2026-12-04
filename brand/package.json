@@ -1,0 +1,12 @@
+{
+  "name": "vetagent-brand-assets",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "check": "node scripts/generate.mjs --check"
+  },
+  "devDependencies": {
+    "@resvg/resvg-wasm": "2.6.2"
+  }
+}

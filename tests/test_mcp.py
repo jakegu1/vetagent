@@ -71,7 +71,7 @@ def test_jsonrpc_envelope():
     with open(os.path.join(root, "docs", "server.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     check("serverInfo identifies the release in the registry manifest",
-          r["result"]["serverInfo"] == {"name": "vetagent", "version": manifest["version"]},
+          r["result"]["serverInfo"] == {"name": "vetagent", "title": "VetAgent", "version": manifest["version"]},
           str(r["result"].get("serverInfo")))
 
 
@@ -121,6 +121,8 @@ def test_protocol_negotiation():
     check("echoes back the version the client supports",
           r["result"]["protocolVersion"] == "2024-11-05",
           str(r["result"]["protocolVersion"]))
+    check("older client receives the original serverInfo fields",
+          set(r["result"]["serverInfo"]) == {"name", "version"})
     r2 = call({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "1999-01-01"}})
     check("unsupported version falls back to the default",

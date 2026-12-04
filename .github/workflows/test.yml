@@ -17,6 +17,24 @@ on:
     types: [completed]
 
 jobs:
+  brand:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Verify generated brand assets
+        run: |
+          npm --prefix brand ci --ignore-scripts --no-audit --no-fund
+          npm --prefix brand run check
+          python tools/make_logo.py
+          python tools/og_image.py
+          git diff --exit-code
+
   test:
     runs-on: ubuntu-24.04
     steps:

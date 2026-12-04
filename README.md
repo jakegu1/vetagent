@@ -1,8 +1,13 @@
 # VetAgent
 
-[![MCP registry](https://img.shields.io/badge/MCP%20registry-dev.vetagent%2Fvetagent-3FBFAA)](https://registry.modelcontextprotocol.io/)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/logos/lockup-on-dark.svg">
+  <img src="brand/logos/lockup-on-light.svg" width="235" alt="VetAgent">
+</picture>
+
+[![MCP registry](https://img.shields.io/badge/MCP%20registry-dev.vetagent%2Fvetagent-slategray)](https://registry.modelcontextprotocol.io/)
 [![vetagent MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/dev.vetagent/vetagent/badges/score.svg)](https://glama.ai/mcp/connectors/dev.vetagent/vetagent)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3FBFAA)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-slategray)](LICENSE)
 
 **A pre-trade safety check for AI agents.** Before an agent buys, holds, or recommends
 a token, it calls VetAgent and gets an actionable verdict — `low` / `medium` / `high` /
@@ -255,6 +260,7 @@ Product and development references:
 | `README.md` (this file) | What is this, how do I call it |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Why is it built this way, and **what enforces each rule** |
 | [`DEVELOPMENT.md`](DEVELOPMENT.md) | Reproduce checks and preserve engineering invariants |
+| [Brand assets](brand/BRAND.md) and [interface design](brand/DESIGN.md) | Choose an official asset, theme or component and verify a visual change |
 
 Why a change was made lives in the commit message, which is immutable and attached
 to the diff. Why a line of code looks odd lives in a comment next to that line.

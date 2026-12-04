@@ -17,17 +17,52 @@ import assessment_ui
 from mcp_server import TOOLS
 
 
-_CSS = """
- :root{--bg:#0B1110;--panel:#111917;--line:#1E2B29;--txt:#DDE7E4;--dim:#8AA09C;--accent:#3FBFAA}
+_BRAND_HEAD = """<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="stylesheet" href="/brand/tokens.css">
+<meta name="color-scheme" content="light dark">
+<meta property="og:image:alt" content="VetAgent logo">
+<meta name="twitter:image:alt" content="VetAgent logo">"""
+
+_BRAND_LINK = """<a class="va-brand" href="/"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="/brand/lockup-on-dark.svg">
+<img src="/brand/lockup-on-light.svg" alt="VetAgent" width="147" height="36">
+</picture></a>"""
+
+_BRAND_CSS = """
+ :root{color-scheme:light dark;--bg:var(--va-bg);--panel:var(--va-panel);--panel-2:var(--va-panel-soft);
+   --line:var(--va-line);--txt:var(--va-text);--dim:var(--va-muted);
+   --accent:var(--va-link);
+   --ok:var(--va-risk-low);--warn:var(--va-risk-medium);--crit:var(--va-risk-high)}
+ .va-brand{display:inline-flex;align-items:center;padding:9px;text-decoration:none;vertical-align:middle}
+ .va-brand picture,.va-brand img{display:block}
+ .va-brand img{width:147px;height:auto}
+ footer .va-brand img{width:122px}
+ h1,h2,h3{font-family:var(--va-font-display)}
+ :focus-visible{outline:2px solid var(--va-focus);outline-offset:3px}
+ @media (max-width:40rem){table{display:block;overflow-x:auto}}
+"""
+
+
+def render_landing(template, client):
+    template = (template.replace("<!-- BRAND_HEAD -->", _BRAND_HEAD)
+                .replace("/* BRAND_CSS */", _BRAND_CSS)
+                .replace("<!-- BRAND_LINK -->", _BRAND_LINK))
+    return assessment_ui.render_landing(template, client)
+
+
+_CSS = _BRAND_CSS + """
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--txt);line-height:1.7;
-   font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+   font-family:var(--va-font-body)}
  main{max-width:46rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
- nav{display:flex;flex-wrap:wrap;gap:.25rem 1rem;font-size:.9rem;color:var(--dim);margin-bottom:2rem}
+ nav{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem 1rem;font-size:.9rem;color:var(--dim);margin-bottom:2rem}
  nav a{color:var(--dim)}
  h1{font-size:1.9rem;line-height:1.3;margin:0 0 .6rem;text-wrap:balance}
  h2{font-size:1.15rem;margin:2.2rem 0 .6rem}
- .lede{color:var(--dim);font-size:1.05rem;margin:0 0 1.5rem}
+ .lede,.sub{color:var(--dim);font-size:1.05rem;margin:0 0 1.5rem}
  a{color:var(--accent)}
  code{background:var(--panel);padding:.1rem .35rem;border-radius:4px;font-size:.92em}
  pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:1rem;
@@ -41,19 +76,20 @@ _CSS = """
    font-size:.9rem}
 """
 
-_NAV = ('<nav><a href="/">VetAgent</a><a href="/api">API</a><a href="/unknown">unknown</a>'
+_NAV = ('<nav aria-label="Primary">' + _BRAND_LINK + '<a href="/api">API</a><a href="/unknown">unknown</a>'
         '<a href="/method">Method</a><a href="/honeypot-check">Honeypot checker</a>'
         '<a href="/about">About</a>'
         '<a href="https://github.com/jakegu1/vetagent">GitHub</a></nav>')
 
 
-def _page(path, title, description, body, jsonld, extra_css=""):
+def render_page(path, title, description, body, jsonld=None, extra_css=""):
     url = "https://vetagent.dev%s" % path
     return """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+%(brand_head)s
 <title>%(title)s</title>
 <meta name="description" content="%(description)s">
 <link rel="canonical" href="%(url)s">
@@ -69,18 +105,20 @@ def _page(path, title, description, body, jsonld, extra_css=""):
 <meta name="twitter:title" content="%(title)s">
 <meta name="twitter:description" content="%(description)s">
 <meta name="twitter:image" content="https://vetagent.dev/og.png">
-<script type="application/ld+json">%(jsonld)s</script>
+%(structured_data)s
 <style>%(css)s</style>
 </head>
 <body><main>
 %(nav)s
 %(body)s
-<footer>VetAgent &middot; free, no key, MIT &middot;
+<footer>%(brand_link)s <br>Free, no key, MIT &middot;
 <a href="https://vetagent.dev/mcp">MCP endpoint</a> &middot; <a href="/privacy">privacy</a> &middot;
 <a href="/terms">terms</a> &middot; <a href="/llms.txt">llms.txt</a>. Reports observable on-chain
 risk; not investment advice.</footer>
 </main></body></html>
-""" % {"title": title, "description": description, "url": url, "jsonld": jsonld,
+""" % {"title": title, "description": description, "url": url,
+       "structured_data": '<script type="application/ld+json">%s</script>' % jsonld if jsonld else "",
+       "brand_head": _BRAND_HEAD, "brand_link": _BRAND_LINK,
        "css": _CSS + extra_css, "nav": _NAV, "body": body}
 
 
@@ -266,7 +304,7 @@ _API_JSONLD = """{"@context":"https://schema.org","@type":"TechArticle",
 "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"},
 "about":{"@type":"SoftwareApplication","name":"VetAgent","applicationCategory":"DeveloperApplication","url":"https://vetagent.dev/"}}"""
 
-API_HTML = _page(
+API_HTML = render_page(
     "/api", "Honeypot and rug-pull check API for AI agents (MCP and HTTP) - VetAgent",
     "Check a crypto token for honeypots, taxes, thin liquidity and impersonation before an AI "
     "agent buys it. Remote MCP server and HTTP API, free, no key. Request, response and fields.",
@@ -374,7 +412,7 @@ _UNKNOWN_JSONLD = """{"@context":"https://schema.org","@type":"FAQPage","url":"h
 {"@type":"Question","name":"Should an AI agent retry an unknown answer?","acceptedAnswer":{"@type":"Answer","text":"Only when next_action is retry, which is exactly when an upstream of ours failed - unknown_kind infrastructure or mixed - and only once, after retry_after_seconds. A coverage unknown will not change on retry: abstain. A mixed unknown is that failure beside something else missing, and the rest of the answer was worked out without what the outage hid, so the retry can change any of it, in either direction."}},
 {"@type":"Question","name":"Where does VetAgent say why an answer is unknown?","acceptedAnswer":{"@type":"Answer","text":"evidence.data_gaps lists each missing check with its reason. Every reason begins with one of three phrases: 'upstream request failed' (ours and temporary - retry once), 'our coverage gap' (ours not the token's - no retry you would make closes it, and the detail names an expiry when there is one) or 'about the token' (what came back does not contain it - do not retry)."}}]}"""
 
-UNKNOWN_HTML = _page(
+UNKNOWN_HTML = render_page(
     "/unknown", "What 'unknown' means in a token risk check, and what an AI agent should do - VetAgent",
     "unknown means a critical check could not run. It is never a green light. How to tell a retry "
     "from an abstain with unknown_kind and next_action, and how to read data_gaps.",
@@ -474,7 +512,7 @@ _METHOD_JSONLD = """{"@context":"https://schema.org","@type":"TechArticle",
 "author":{"@type":"Organization","name":"VetAgent","url":"https://vetagent.dev/"},
 "isBasedOn":"https://github.com/jakegu1/vetagent/blob/master/bench/results.md"}"""
 
-METHOD_HTML = _page(
+METHOD_HTML = render_page(
     "/method", "How VetAgent measures its accuracy: false positives, false blocks, recall - VetAgent",
     "A token risk check that publishes its own error rates, including the unflattering ones: "
     "measured on 576 tokens with independent labels and a harness anyone can re-run.",
@@ -523,14 +561,13 @@ _CHECK_CSS = """
  #check{display:grid;gap:.55rem;background:var(--panel);border:1px solid var(--line);
    border-radius:8px;padding:1.25rem}
  #check input,#check select,#check button{min-width:0;min-height:44px;
-   padding:.65rem .8rem;border:1px solid #58716a;border-radius:5px;
+   padding:.65rem .8rem;border:1px solid var(--va-input-border);border-radius:5px;
    color:var(--txt);background:var(--bg);font:inherit}
  #check label{font-weight:600}
- #check button{margin-top:.5rem;background:var(--accent);color:#071612;font-weight:700;cursor:pointer}
+ #check button{margin-top:.5rem;background:var(--va-action-bg);color:var(--va-action-text);font-weight:700;cursor:pointer}
  #check button:disabled{opacity:.65;cursor:wait}
- #check :focus-visible{outline:3px solid var(--txt);outline-offset:2px}
- #verdict{--ok:#7ed7a6;--warn:#efcd82;--crit:#ffa398;overflow-wrap:anywhere}
- #verdict.show{border-left:3px solid var(--accent);padding:.75rem 1rem;margin:1.2rem 0}
+ #verdict{overflow-wrap:anywhere}
+ #verdict.show{border-left:3px solid var(--va-line);padding:.75rem 1rem;margin:1.2rem 0}
  #verdict .vhead{display:flex;flex-wrap:wrap;gap:.7rem;align-items:baseline;margin:.6rem 0}
  #verdict .vlevel{font-weight:700;text-transform:uppercase}
  #verdict .sig,#verdict .rec,#verdict details{margin:.65rem 0}
@@ -555,7 +592,7 @@ _CHECK_INIT = """
   });
 """
 
-CHECK_HTML = _page(
+CHECK_HTML = render_page(
     "/honeypot-check", "Free token honeypot checker | VetAgent",
     "Check a token address for sell restrictions and liquidity. See the assessed network, "
     "risk level and missing evidence. Free, no signup.",
@@ -701,9 +738,9 @@ _DISCOVERY_CSS = """
  .discovery-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.65rem}
  .discovery-options label{display:grid;align-content:start;gap:.25rem}
  #discovery-form input,#discovery-form select,#discovery-form button{
-   color:var(--txt);background:var(--bg);border:1px solid var(--dim);border-radius:5px;font:inherit}
+   color:var(--txt);background:var(--bg);border:1px solid var(--va-input-border);border-radius:5px;font:inherit}
  .discovery-options input,.discovery-options select,#discovery-go{min-width:0;min-height:44px;padding:.4rem .6rem}
- #discovery-go{justify-self:start}
+ #discovery-form #discovery-go{justify-self:start;background:var(--va-action-bg);color:var(--va-action-text);cursor:pointer}
  #discovery-go:disabled{opacity:.65}
  #discovery-result{margin:.85rem 0}
  #discovery-result li{margin:.8rem 0}
@@ -1166,7 +1203,7 @@ holder, amount or route.</p>
        escape(json.dumps({key: _DISCOVERY_TOOL[key] for key in
                           ("name", "inputSchema", "outputSchema")}, indent=2)))
 
-DISCOVERY_HTML = _page(
+DISCOVERY_HTML = render_page(
     "/tools/find-new-hot-pools", "Find trending Solana pools with MCP - VetAgent",
     "Get a chain-scoped shortlist of trending pools, check listing coverage and pass a "
     "selected token to a separate risk assessment with a runnable Python example.",
@@ -1209,7 +1246,7 @@ that use the VetAgent name.</p>
 or email <a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>.</p>
 """
 
-ABOUT_HTML = _page(
+ABOUT_HTML = render_page(
     "/about", "About VetAgent | Token Risk Checks for AI Agents",
     "Meet the VetAgent project, learn how it measures token risk, and see where to report a wrong verdict.",
     _ABOUT_BODY,
@@ -1218,7 +1255,7 @@ ABOUT_HTML = _page(
         "@type": "Organization",
         "name": "VetAgent",
         "url": "https://vetagent.dev/",
-        "logo": "https://raw.githubusercontent.com/jakegu1/vetagent/master/assets/logo-400.png",
+        "logo": "https://vetagent.dev/brand/logo-400.png",
         "sameAs": [
             "https://github.com/jakegu1/vetagent",
             "https://glama.ai/mcp/connectors/dev.vetagent/vetagent",

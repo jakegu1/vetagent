@@ -859,6 +859,7 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
     reachable, in the sitemap, self-describing to a crawler, and shareable.
     """
     print("\n[seo] reference pages, share card, llms-full.txt")
+    import json
     import struct
     w = entry.Default()
     sitemap = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev/sitemap.xml"))).body or ""
@@ -881,6 +882,31 @@ def test_each_reference_page_can_be_indexed_cited_and_shared():
           and 'name="twitter:card"' in landing)
     check("  and links the reference pages", all('href="%s"' % p in landing
                                                  for p in ("/api", "/unknown", "/method")))
+
+    for path in ("/", "/privacy", "/terms", *entry.pages.PAGES):
+        page = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev" + path))).body or ""
+        check("%s has the same accessible light/dark brand in navigation and footer" % path,
+              page.count('srcset="/brand/lockup-on-dark.svg"') == 2
+              and page.count('src="/brand/lockup-on-light.svg"') == 2
+              and page.count('alt="VetAgent"') == 2)
+        check("%s links the shared palette, icons and app manifest" % path,
+              all('href="%s"' % url in page for url in ("/brand/tokens.css", "/favicon.svg",
+                                                        "/apple-touch-icon.png", "/site.webmanifest")))
+    manifest = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev/site.webmanifest")))
+    check("app manifest identifies VetAgent and supplies two home screen icons",
+          manifest.status == 200 and manifest.headers["content-type"].startswith("application/manifest+json")
+          and {i["sizes"] for i in json.loads(manifest.body)["icons"]} == {"192x192", "512x512"})
+    for url, mime in (("/favicon.ico", "image/"), ("/favicon.svg", "image/svg+xml"),
+                      ("/apple-touch-icon.png", "image/png"), ("/brand/icon-192.png", "image/png"),
+                      ("/brand/icon-512.png", "image/png"), ("/brand/logo-400.png", "image/png"),
+                      ("/brand/mcp-icon.png", "image/png"),
+                      ("/brand/tokens.css", "text/css"), ("/brand/lockup-on-light.svg", "image/svg+xml"),
+                      ("/brand/lockup-on-dark.svg", "image/svg+xml")):
+        get = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev" + url)))
+        head = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev" + url, method="HEAD")))
+        check("%s serves the expected media type and an empty HEAD" % url,
+              get.status == head.status == 200 and get.body and get.headers == head.headers
+              and get.headers["content-type"].startswith(mime) and not head.body)
 
     r = asyncio.run(w.fetch(FakeRequest("https://vetagent.dev/og.png")))
     png = r.body if isinstance(r.body, (bytes, bytearray)) else b""
@@ -926,7 +952,7 @@ def test_about_identifies_vetagent_in_served_html():
     check("About identifies the Organization and its own site",
           organization.get("@type") == "Organization" and organization.get("name") == "VetAgent"
           and organization.get("url") == origin + "/"
-          and organization.get("logo") == "https://raw.githubusercontent.com/jakegu1/vetagent/master/assets/logo-400.png"
+          and organization.get("logo") == "https://vetagent.dev/brand/logo-400.png"
           and "https://github.com/jakegu1/vetagent" in organization.get("sameAs", []))
     check("About explains limitations and provides evidence and feedback links", all(
         part in body.lower() for part in (

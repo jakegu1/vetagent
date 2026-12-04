@@ -68,7 +68,7 @@ MCP_BROWSER = r"""
 """
 
 
-_SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'var(--crit)', unknown: 'var(--dim)'};
+_SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'var(--crit)', unknown: 'var(--va-risk-unknown)'};
   var DOT = {ok: 'var(--ok)', info: 'var(--dim)', warn: 'var(--warn)',
              critical: 'var(--crit)', fatal: 'var(--crit)'};
   var formAssessmentScope;
@@ -275,7 +275,7 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       var sigs = (v.signals || []).map(function (s) {
         return '<div class="sig"><span class="dot" style="background:' +
           (DOT[s.severity] || 'var(--dim)') + '"></span><span><strong>' + esc(s.name) +
-          '</strong> — ' + esc(s.message) + '</span></div>';
+          '</strong> <small>(' + esc(s.severity || 'unspecified') + ')</small> — ' + esc(s.message) + '</span></div>';
       }).join('');
       var context = observedContext(v);
       var summary = v.risk_level === 'unknown' ? incompleteSummary(v, context) : context;

@@ -21,7 +21,7 @@ import math
 import risk  # reuse the pure-Python risk engine (risk.py)
 import liquidity_comparison
 
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.2.2"
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -925,10 +925,13 @@ async def handle_mcp_request(body):
                                              str(info.get("version") or "?")[:16]))
         asked = params.get("protocolVersion")
         version = asked if asked in SUPPORTED_PROTOCOLS else PROTOCOL_VERSION
+        server_info = {"name": "vetagent", "version": SERVER_VERSION}
+        if version == "2025-06-18":
+            server_info["title"] = "VetAgent"
         return _ok(req_id, {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "vetagent", "version": SERVER_VERSION},
+            "serverInfo": server_info,
             # The second sentence is a product decision, not a nicety.
             #
             # A decision gate asks whether anyone outside this project uses this server,

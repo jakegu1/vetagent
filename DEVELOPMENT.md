@@ -4,6 +4,27 @@ Use a full Git checkout: offline historical-fixture checks verify immutable obje
 from earlier commits. A shallow checkout without those objects is not sufficient.
 The public checks do not require maintainer documents or local editor configuration.
 
+## Brand and interface changes
+
+Before changing a page, component, directory icon or marketing asset, read the
+[brand rules](brand/BRAND.md) and [interface guide](brand/DESIGN.md). Use the
+[asset manifest](brand/manifest.json) to choose the existing file for the surface
+and background. Inspect the shared components and semantic tokens before adding
+styles. Preserve what each risk label and its supporting evidence mean.
+
+Document the reason for a change to the brand sources. The Owner approves changes
+to the master geometry, outlined wordmark and core palette. Contributors can improve
+accessibility, layout and responsive behavior within these rules. Edit the canonical
+sources and run the generator when an asset changes.
+
+```sh
+npm --prefix brand ci --ignore-scripts --no-audit --no-fund
+npm --prefix brand run generate
+npm --prefix brand run check
+```
+
+## Offline verification
+
 ```sh
 python lead/checks.py
 ```

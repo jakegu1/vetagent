@@ -45,7 +45,7 @@ sys.path.insert(0, os.path.join(ROOT, "bench"))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import scorecard  # noqa: E402
-import assessment_ui  # noqa: E402
+import pages  # noqa: E402
 
 _PASSED = 0
 _FAILURES = []
@@ -82,6 +82,7 @@ NOT_A_SURFACE = {
     "src/snapshot_schedule.py": "internal collection clock and derived-marker validation, no user-facing claims",
     "src/snapshot_backup.py": "scheduled maintenance only; no HTTP route or product descriptions",
     "src/og_image.py": "renders the share card image, carries no capability text",
+    "src/brand_assets.py": "generated brand assets and palette; capability text is scanned in product surfaces",
     "src/__pycache__": "build output",
 }
 
@@ -327,7 +328,7 @@ def read(rel):
     with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
         text = f.read()
     if rel == "src/landing.html":
-        return assessment_ui.render_landing(text, "vetagent-landing-demo")
+        return pages.render_landing(text, "vetagent-landing-demo")
     return text
 
 
@@ -386,8 +387,11 @@ def test_registry_description_states_the_approved_chain_boundary():
     check("Registry uses the approved 92-character scope description",
           server.get("description") == approved and len(approved) == 92)
     check("Registry metadata gets a fresh version without changing its endpoint identity",
-          server.get("version") == "0.2.1" and server.get("name") == "dev.vetagent/vetagent"
+          server.get("version") == "0.2.2" and server.get("name") == "dev.vetagent/vetagent"
           and server.get("remotes") == [{"type": "streamable-http", "url": "https://vetagent.dev/mcp"}])
+    check("Registry lists the first-party directory icon",
+          server.get("icons") == [{"src": "https://vetagent.dev/brand/mcp-icon.png",
+                                   "mimeType": "image/png", "sizes": ["512x512"]}])
 
 
 def test_copied_requests_and_client_confirmation_are_accurate():
