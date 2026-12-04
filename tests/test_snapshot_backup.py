@@ -230,9 +230,11 @@ class BackupTests(unittest.TestCase):
         self.assertIn("group: snapshot", wf)
         self.assertIn("cancel-in-progress: false", wf)
         self.assertIn("ref: ${{ github.ref }}", wf)
-        self.assertNotIn("snapshot_backup", (ROOT / "src/entry.py").read_text().split("async def fetch", 1)[1])
+        self.assertNotIn("snapshot_backup", (ROOT / "src/entry.py").read_text(encoding="utf-8").split("async def fetch", 1)[1])
 
     def test_actual_plan_shell_keeps_manual_and_natural_behavior_and_rechecks_backup(self):
+        from test_bot_commits_stay_green import _find_bash
+        bash, folders, _ = _find_bash()
         wf = (ROOT / ".github/workflows/snapshot.yml").read_text(encoding="utf-8")
         plan = wf.split("id: slot", 1)[1].split("        env:", 1)[0]
         script = "\n".join(line[10:] for line in plan.splitlines() if line.startswith("          "))
@@ -247,7 +249,8 @@ class BackupTests(unittest.TestCase):
                 output = Path(directory, "output")
                 env = dict(os.environ, GITHUB_EVENT_NAME=event, BACKUP=backup, TEST_DUE=due,
                            GITHUB_REF=ref, GITHUB_OUTPUT=output.as_posix(), SCHEDULE="fixture")
-                proc = subprocess.run(["bash", "-c", shim + script], env=env, capture_output=True, text=True)
+                env["PATH"] = os.pathsep.join(folders + [env.get("PATH", "")])
+                proc = subprocess.run([bash, "-c", shim + script], env=env, capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(output.read_text().strip(), "collect=" + expected)
                 if command:
