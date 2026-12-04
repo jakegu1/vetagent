@@ -444,6 +444,9 @@ class B12DispatchAcceptance(unittest.TestCase):
         for name in ("owner_page", "gates_get_reviewed", "experiment_d_deadline", "backlog", "rounds"):
             text, count = re.subn(r"(?m)^      - name:[^\n]*\n        run: python tests/test_" + name + r"\.py\n", "", text)
             self.assertEqual(count, 1)
+        anchor = "        run: python tests/test_deploy_gate.py\n"
+        self.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, anchor + "\n      - name: Snapshot fallback\n        run: python tests/test_snapshot_backup.py\n", 1)
         return text
 
     def test_legacy_dispatch_whitelist_and_exact_argv(self):
@@ -550,11 +553,11 @@ class B12DispatchAcceptance(unittest.TestCase):
         planned = self.planned_workflow()
         good = m.workflow_dispatch_contract(planned)
         self.assertEqual(good["status"], "registered")
-        self.assertEqual(good["actual_count"], 42)
+        self.assertEqual(good["actual_count"], 43)
         self.assertIn("python tests/test_backfill.py --offline", good["commands"])
         actual = m.workflow_dispatch_contract((ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8"))
         self.assertIn(actual["status"], ("registered", "registration_pending"))
-        self.assertEqual(actual["actual_count"], 42)
+        self.assertEqual(actual["actual_count"], 43)
         legacy = "python tools/engine_versions.py maintained-test w40-v1-e3ec46a git-lf native-all16"
         adapter = "python tools/engine_versions.py maintained-test w40-v1-e3ec46a git-lf clock-all3"
         verification = "python tools/engine_versions.py verify-source w40-v1-e3ec46a git-lf"
@@ -571,7 +574,8 @@ class B12DispatchAcceptance(unittest.TestCase):
                         planned.replace(legacy, "python -c pass", 1),
                         planned.replace(adapter, adapter + " extra", 1),
                         planned.replace(verification, verification + " extra", 1),
-                        planned.replace("python tests/test_backfill.py --offline", "python tests/test_backfill.py", 1)):
+                        planned.replace("python tests/test_backfill.py --offline", "python tests/test_backfill.py", 1),
+                        planned.replace("python tests/test_snapshot_backup.py", "python -c pass", 1)):
             self.assertEqual(m.workflow_dispatch_contract(mutated)["status"], "invalid")
 
     def test_receipt_scopes_match_executed_domain(self):
@@ -1519,9 +1523,12 @@ class MaintainedAdapterAcceptance(unittest.TestCase):
         for command in retired:
             current, count = re.subn(r"(?m)^      - name:[^\n]*\n        run: " + re.escape(command) + r"\n", "", current)
             self.assertEqual(count, 1)
+        anchor = "        run: python tests/test_deploy_gate.py\n"
+        self.assertEqual(current.count(anchor), 1)
+        current = current.replace(anchor, anchor + "\n      - name: Snapshot fallback\n        run: python tests/test_snapshot_backup.py\n", 1)
         registered = m.workflow_dispatch_contract(current)
         self.assertEqual(registered["status"], "registered")
-        self.assertEqual(registered["actual_count"], 42)
+        self.assertEqual(registered["actual_count"], 43)
         retained = [command for command in pending["commands"] if command not in retired]
         self.assertEqual(pending["actual_count"], 47)
         self.assertEqual(sum(a == b for a, b in zip(retained, registered["commands"])), 39)
@@ -1530,7 +1537,8 @@ class MaintainedAdapterAcceptance(unittest.TestCase):
         command = "python tools/engine_versions.py maintained-test " + CONTRACT + " git-lf native-all16"
         for bad in (current.replace("run: " + command, "# run: " + command, 1),
                     current.replace(command, "python -c pass", 1), current.replace(command, command + " extra", 1),
-                    current.replace("python tests/test_backfill.py --offline", "python tests/test_backfill.py", 1)):
+                    current.replace("python tests/test_backfill.py --offline", "python tests/test_backfill.py", 1),
+                    current.replace("python tests/test_snapshot_backup.py", "python -c pass", 1)):
             self.assertEqual(m.workflow_dispatch_contract(bad)["status"], "invalid")
 
     def test_maintained_failure_and_quarantine_admission_remain_closed(self):

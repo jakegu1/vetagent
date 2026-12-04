@@ -162,9 +162,6 @@ jobs:
       - name: The day-one sellability archive collects something real
         run: python tests/test_sellability_archive.py
 
-      - name: Independent snapshot fallback rechecks actual current-slot coverage
-        run: python tests/test_snapshot_backup.py
-
       # W13. The Cloudflare account and zone ids were in docs/HANDOFF.md in plain text for
       # six days. Neither is a secret and neither can be rotated, so this does not protect
       # a credential -- it protects against the phishing message that quotes your account
@@ -254,6 +251,9 @@ jobs:
 
       - name: The deploy runs every step of this job before it deploys
         run: python tests/test_deploy_gate.py
+
+      - name: Independent snapshot fallback rechecks actual current-slot coverage
+        run: python tests/test_snapshot_backup.py
 
   # Package on branches without deployment credentials. A dry-run validates packaging;
   # production deployment and runtime smoke remain separate gates.
