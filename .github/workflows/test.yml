@@ -31,6 +31,9 @@ jobs:
         run: |
           npm --prefix brand ci --ignore-scripts --no-audit --no-fund
           npm --prefix brand run check
+          python tools/make_logo.py
+          python tools/og_image.py
+          git diff --exit-code
 
   test:
     runs-on: ubuntu-24.04
