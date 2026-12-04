@@ -11,6 +11,11 @@
   "vars": {
     "ENV": "production"
   },
+  // Independent opportunity before GitHub's :47 retry. The dispatch credential
+  // VETAGENT_SNAPSHOT_DISPATCH_TOKEN is configured privately as a Worker secret.
+  "triggers": {
+    "crons": ["17 5,11,17,23 * * *"]
+  },
   // Usage telemetry. The queried token address is **deliberately not recorded** — that
   // is the caller's intent, and it reveals what they are about to buy. The privacy policy
   // promises not to retain it, so the code has to hold that line.

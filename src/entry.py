@@ -17,6 +17,7 @@ import mcp_server
 import og_image
 import pages
 import risk
+import snapshot_backup
 
 _LANDING_PATH = os.path.join(os.path.dirname(__file__), "landing.html")
 
@@ -834,6 +835,10 @@ def _json_response(obj, status=200, extra_headers=None):
 
 class Default(WorkerEntrypoint):
     """Worker entrypoint. Cloudflare requires the entrypoint class to be named Default."""
+
+    async def scheduled(self, controller, env, ctx):
+        result = await snapshot_backup.run(self.env)
+        print(json.dumps({"event": "snapshot_backup", **result}, sort_keys=True))
 
     async def fetch(self, request):
         # Provider keys live in Worker secrets (CG_DEMO_KEY). Read per request so a key set or

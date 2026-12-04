@@ -162,6 +162,9 @@ jobs:
       - name: The day-one sellability archive collects something real
         run: python tests/test_sellability_archive.py
 
+      - name: Independent snapshot fallback rechecks actual current-slot coverage
+        run: python tests/test_snapshot_backup.py
+
       # W13. The Cloudflare account and zone ids were in docs/HANDOFF.md in plain text for
       # six days. Neither is a secret and neither can be rotated, so this does not protect
       # a credential -- it protects against the phishing message that quotes your account
