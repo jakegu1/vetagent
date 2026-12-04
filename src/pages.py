@@ -42,7 +42,7 @@ _BRAND_CSS = """
  footer .va-brand img{width:122px}
  h1,h2,h3{font-family:var(--va-font-display)}
  :focus-visible{outline:2px solid var(--va-focus);outline-offset:3px}
- @media (max-width:40rem){table{display:block;max-width:100%;overflow-x:auto}}
+ @media (max-width:40rem){table{display:block;overflow-x:auto}}
 """
 
 
