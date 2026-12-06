@@ -1,12 +1,12 @@
 {
- "probed_at": "2026-12-05T15:56:11Z",
- "checked_out_sha": "0be015f6799c6981c589149199b9bc53bc8c590b",
+ "probed_at": "2026-12-06T15:57:26Z",
+ "checked_out_sha": "806b2675e2ae0d9b722958b6daaa50c31b2137c6",
  "flood": {
   "ran": true,
-  "calls": 62,
-  "calls_until_429": 62,
+  "calls": 61,
+  "calls_until_429": 61,
   "statuses": {
-   "200": 61,
+   "200": 60,
    "429": 1
   }
  },
