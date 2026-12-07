@@ -4,11 +4,11 @@
 > It moves with every commit, so `git diff` tells you what the change was worth.
 
 
-## Total: **49 / 100**
+## Total: **47 / 100**
 
 | Dimension | Score | Max |
 |---|---|---|
-| Correctness | 20.0 | 30 |
+| Correctness | 17.5 | 30 |
 | Coverage | 10.8 | 20 |
 | Credibility | 15.3 | 20 |
 | Distribution | 3.3 ⚠️ | 15 |
@@ -31,8 +31,8 @@
 | Correctness | false positive rate (healthy rated high) | 5.0 | 5 | 1.9% |
 | Correctness | false-block rate (liquid healthy rated medium or high) | 2.0 | 5 | 13.0% (20 of 154) |
 | Correctness | unknown rate (benchmark, cached upstreams) | 2.0 | 5 | 20.7% |
-| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 96.4% of 1002, 2026-11-29 to 2026-12-06 |
-| Correctness | production guards observed live | 5.0 | 5 | 429 after 61 calls; batch of 11 -> HTTP 400; service 806b267 on 2026-12-06 |
+| Correctness | unknown rate (production, served answers) | 1.0 | 5 | 96.4% of 891, 2026-11-30 to 2026-12-07 |
+| Correctness | production guards observed live | 2.5 | 5 | 429 after none of 75 calls; batch of 11 -> HTTP 400; service c8de911 on 2026-12-07 |
 | Coverage | risk dimensions covered, per advertised chain | 10.8 | 20 | 39 / 72 chain-dimension cells |
 | Credibility | recall is measurable | 10.0 | 10 | dead samples: 30 (need ≥20) |
 | Credibility | days of snapshots | 5.3 | 10 | 96 of 180 days |
@@ -103,7 +103,7 @@ with false positives and false blocks <2%, unknown <5% in the benchmark and in p
 outcome data, the benchmark methodology cited as a standard by peers, the default
 choice at every agent entry point, and paying users who would complain if it disappeared.
 
-**The current 49 is not a failure** — it says precisely that the
+**The current 47 is not a failure** — it says precisely that the
 engineering is decent, proof and demand are both still zero, and writing more code
 cannot solve those last two.
 
