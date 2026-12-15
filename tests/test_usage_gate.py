@@ -1286,6 +1286,14 @@ def test_mcp_breakdown_separates_tool_results_and_errors_without_new_queries():
           all(term in sql for term in ("tools/call", "vetagent-", "growth-os-",
                                        "_sample_interval", "double2", "blob3"))
           and [slot for slot, _ in result["seen"]] == _t074_expected_slots(True))
+    for field in ("mcp_errors", "mcp_results"):
+        before = rows[0][field]
+        rows[0][field] = rows[0]["mcp_n"] + 1
+        invalid = _t074_main(case)
+        check("impossible %s cannot be reported as usage" % field,
+              invalid["value"] == 1 and "[Q7]: malformed" in invalid["stdout"]
+              and invalid["gates"] == result["gates"])
+        rows[0][field] = before
     del rows[0]["mcp_errors"]
     missing = _t074_main(case)
     check("missing error evidence is not a zero and cannot change the historical rule",
