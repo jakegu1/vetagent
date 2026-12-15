@@ -258,8 +258,9 @@ is. An answer using stale fallback after an upstream failure is at most <code>me
 Fresh cache reuse alone does not lower confidence.</td></tr>
 <tr><td><code>unknown_kind</code>, <code>next_action</code></td><td>Only on
 <code>unknown</code>. Retry only for a temporary upstream failure. Abstain when the
-remaining gaps have no retryable cause. <code>evidence_conflict</code> calls for manual review
-of conflicting sell evidence. A mixed response can include a temporary failure and a conflict.</td></tr>
+remaining gaps have no retryable cause. <code>evidence.sell_evidence_conflict</code> marks
+conflicting sell evidence for manual review. A mixed response can include a temporary failure
+and a conflict.</td></tr>
 <tr><td><code>checked_at</code>, <code>evidence_max_age_seconds</code></td><td>When the answer was
 made, and a request-level upper bound on local cache residence observed when JSON is returned
 from cache and usable cached bytecode is reused during the request. JSON later rejected or
@@ -331,17 +332,13 @@ looks. A safety check that answers optimistically when it is broken is worse tha
 <tr><td><code>infrastructure</code></td><td>Our upstream data sources did not answer &mdash; usually
 rate limits. The token may be fine.</td><td><code>retry</code>, once, after
 <code>retry_after_seconds</code></td></tr>
-<tr><td><code>coverage</code></td><td>The check could not be run for this token, and a retry
-will not change that. Either the token cannot be checked &mdash; no trading pair, no simulator
-record, a sell simulation that reverted, no pool priced in an asset whose value can be verified
-&mdash; or this tool does not cover the chain, which is our gap and says nothing about the
-token: no sell simulator covers Solana. The recommendation names which.</td><td><code>abstain</code> &mdash; retrying will not change it</td></tr>
-<tr><td><code>evidence_conflict</code></td><td>The simulator response and holder sell evidence
-disagree. Keep automated actions paused pending manual review.</td><td><code>abstain</code></td></tr>
-<tr><td><code>mixed</code></td><td>More than one kind of gap is present. Read each reason and
-manually review any sell evidence conflict.</td><td><code>retry</code> once after
-<code>retry_after_seconds</code> for a temporary upstream failure, or <code>abstain</code> when
-there is no retryable failure</td></tr>
+<tr><td><code>coverage</code></td><td>The evidence is incomplete or conflicting without a
+temporary upstream failure. Read <code>evidence.data_gaps</code> for the cause. If
+<code>evidence.sell_evidence_conflict</code> is true, pause automated actions and review the
+conflicting observations manually.</td><td><code>abstain</code></td></tr>
+<tr><td><code>mixed</code></td><td>A temporary upstream failure occurred alongside another
+gap. Read each reason and manually review any sell evidence conflict.</td><td><code>retry</code>
+once after <code>retry_after_seconds</code> for the temporary failure</td></tr>
 </table>
 <p>Retry at most once. An agent that retries every <code>unknown</code> until it gets an answer
 has turned "we could not check" into "we checked", which is exactly the mistake the verdict exists

@@ -403,6 +403,8 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "could not be established. The discovered or alerted pool is not compared. "
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
+            "sell_evidence_conflict": {"type": "boolean", "const": True,
+                                       "description": "Holder sell evidence conflicts with the simulation and needs manual review."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
             "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {
@@ -437,7 +439,7 @@ _ASSESS_OUTPUT_SCHEMA = {
                            "as zero. Bytecode may use a longer cache TTL. "
                            "Zero means no positive local cache residence was recorded; it does not "
                            "prove that upstream observations are live or currently executable."},
-        "unknown_kind": {"type": "string", "enum": ["infrastructure", "coverage", "mixed", "evidence_conflict"],
+        "unknown_kind": {"type": "string", "enum": ["infrastructure", "coverage", "mixed"],
                          "description": "Present only when risk_level is unknown."},
         "next_action": {"type": "string", "enum": ["retry", "abstain"]},
         "retry_after_seconds": {"type": "integer"},
@@ -513,9 +515,9 @@ TOOLS = [
             "It is NOT a low-risk result and must not be used to justify a trade. "
             "Read unknown_kind and evidence.data_gaps for each missing or contradictory check. "
             "An 'infrastructure' unknown advises 'retry' once after retry_after_seconds. "
-            "'coverage' and 'evidence_conflict' use 'abstain'. Conflicting sell evidence needs manual review. "
-            "A 'mixed' unknown advises 'retry' only for a temporary upstream failure and 'abstain' otherwise. "
-            "A retry can retrieve missing evidence. Review any conflict before proceeding. "
+            "A 'coverage' unknown uses 'abstain'. A 'mixed' unknown advises 'retry' only for its temporary upstream failure. "
+            "If evidence.sell_evidence_conflict is true, pause automated actions and review the conflict manually. "
+            "A retry can retrieve missing evidence. "
             "'confidence' measures how "
             "complete the input data was, not how safe the token is.\n"
             "evidence.pool_link compares the final displayed market with the source-reported "

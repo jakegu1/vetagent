@@ -1166,12 +1166,11 @@ def _unknown_guidance(result, data_gaps):
     # outage beside a token the simulator has no record of retried into `high` ("Nothing
     # about this token can be verified"), and three EVM outages retried into `low`. Telling
     # those callers to abstain threw the verdict away, on the half that was temporary.
+    if conflicts:
+        result.setdefault("evidence", {})["sell_evidence_conflict"] = True
     if failed:
         result.update(unknown_kind="mixed" if (not_covered or token or conflicts) else "infrastructure",
                       next_action="retry", retry_after_seconds=_RETRY_AFTER_SECONDS)
-    elif conflicts:
-        result.update(unknown_kind="mixed" if (not_covered or token) else "evidence_conflict",
-                      next_action="abstain")
     else:
         result.update(unknown_kind="coverage", next_action="abstain")
 
@@ -4831,6 +4830,7 @@ _UNCONFIRMED = "unconfirmed"
 
 # evidence fields kept in slim mode
 _SLIM_EVIDENCE_KEYS = (
+    "sell_evidence_conflict",
     "best_pair", "chains", "pair_age_days", "turnover_24h", "honeypot", "pool_link", "max_sell",
     # `confidence` is not here: it is a top-level field, and the copy in evidence was
     # 22 duplicate bytes on every call. Verbose still carries it.
