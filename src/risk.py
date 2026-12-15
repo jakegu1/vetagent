@@ -1025,8 +1025,12 @@ def _finalize(address, signals, evidence, data_gaps):
         else:
             signals.append(_sig(
                 "critical", "Nothing about this token can be verified",
-                "No market data source could price it and its sellability could not be "
-                "simulated. Every legitimate token clears at least one of those.",
+                ("The market sources checked could not verify liquidity. Honeypot.is "
+                 "returned no simulation record for this lookup. Sellability remains unverified."
+                 if any(g.get("source") == "honeypot.is" and "has no record of this token"
+                        in str(g.get("reason", "")) for g in token_side) else
+                 "No market data source could price it and its sellability could not be "
+                 "simulated. Every legitimate token clears at least one of those."),
                 "no_liquidity"))
 
     total = sum(s["category"] != "price_movement" for s in signals)
@@ -1263,8 +1267,7 @@ def _what_was_unseen(gaps):
     if "no trading pair found" in reasons:
         return "No source can see this token"
     if "has no record of this token" in reasons:
-        return ("The sell simulator has no record of this token, so it cannot be confirmed "
-                "sellable")
+        return "Honeypot.is returned no record for this lookup, so sellability remains unverified"
     return "What came back about this token does not contain what the check needs"
 
 
@@ -3171,6 +3174,16 @@ def _seller_detail_matches(data, attrs, network, pool):
     return True
 
 
+def _declared_pool_sides(venue):
+    """Keep an explicit null distinct from an omitted side and trace both reads."""
+    sides = []
+    if "token0" in venue:
+        sides.append(venue["token0"])
+    if "token1" in venue:
+        sides.append(venue["token1"])
+    return sides
+
+
 def _sell_evidence_issue(hp, address, chain, pool=None):
     """Check whether a response can support a verdict on the requested subject."""
     if hp is None or hp is NO_DATA or (chain and chain not in _SIMULATOR_CHAINS):
@@ -3179,7 +3192,9 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
                                        for field in ("token", "chain", "pair")):
         return "invalid response structure"
 
-    token, network, venue = (hp.get(field) or {} for field in ("token", "chain", "pair"))
+    token = hp.get("token") or {}
+    network = hp.get("chain") or {}
+    venue = hp.get("pair") or {}
     chain_id = _SIMULATOR_CHAIN_IDS.get(chain)
     if ("address" in token and str(token["address"]).lower() != address.lower()
             or chain_id is not None and any(
@@ -3189,7 +3204,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
     venue_info = venue.get("pair", {})
     if not isinstance(venue_info, dict):
         return "invalid response structure"
-    sides = [venue_info[key] for key in ("token0", "token1") if key in venue_info]
+    sides = _declared_pool_sides(venue_info)
     if any(not isinstance(side, str) or not _looks_evm(side) for side in sides):
         return "invalid response structure"
     if len(sides) == 2 and address.lower() not in {side.lower() for side in sides}:
@@ -3306,18 +3321,15 @@ def _honeypot_signals(hp, signals, evidence, data_gaps, chain=None, issue=None):
         return
 
     if hp is NO_DATA:
-        # The simulator answered, and its answer is that it has never seen this token.
-        # That is evidence about the token, not an outage on our side -- 15 of 25 sampled
-        # unknown verdicts were this case. Filing it under "upstream request failed"
-        # excused it from the no-trace escalation in _finalize, which is precisely the
-        # rule written for a token nothing can verify.
+        # A 404 describes this Honeypot.is lookup only. Treating it as a request
+        # failure used to bypass the no-trace escalation in _finalize.
         data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                           "reason": _gap(_ABOUT_TOKEN,
                                          "the sell simulator has no record of this token")})
         settled, sells, buys = _sells_demonstrated(evidence)
         if settled:
             _sells_answer(signals, evidence, sells, buys,
-                          "The sell-simulation service has no record of this token")
+                          "Honeypot.is returned no simulation record for this lookup")
             return
         if evidence.get("pools_all_empty"):
             signals.append(_sig(
@@ -3326,10 +3338,9 @@ def _honeypot_signals(hp, signals, evidence, data_gaps, chain=None, issue=None):
                 "Sellability remains unverified.", "sellability"))
         else:
             signals.append(_sig(
-                "warn", "No simulator has traded this token",
-                "The sell-simulation service has no record of this token at all. That is "
-                "unusual for anything with a real market and means sellability could not be "
-                "checked.", "sellability"))
+                "warn", "No simulation record from Honeypot.is",
+                "Honeypot.is returned no simulation record for this lookup. "
+                "Sellability remains unverified.", "sellability"))
         return
 
     if hp is None:
@@ -4841,7 +4852,8 @@ def _clean_sell_observed(raw, evidence, data_gaps):
 def _reported_simulator_identity(response):
     """Read declared venue identity without treating a request as an observation."""
     body = response if isinstance(response, dict) else {}
-    chain, pair = body.get("chain", {}), body.get("pair", {})
+    chain = body.get("chain", {})
+    pair = body.get("pair", {})
     structure_invalid = (response is not None and response is not NO_DATA and not isinstance(response, dict)
                          or any(key in body and not isinstance(body[key], dict)
                                 for key in ("token", "chain", "pair")))
@@ -4850,19 +4862,20 @@ def _reported_simulator_identity(response):
     venue = pair.get("pair", {})
     structure_invalid = structure_invalid or not isinstance(venue, dict)
     venue = venue if isinstance(venue, dict) else {}
+    # Literal reads let the upstream monitor follow every venue declaration.
+    missing = object()
     pools, invalid_pool = set(), False
-    for item, key in ((body, "pairAddress"), (venue, "address"), (pair, "address")):
-        if key in item:
-            value = item[key]
-            if not isinstance(value, str) or not _EVM_RE.fullmatch(value):
-                invalid_pool = True
-            else:
-                pools.add(value.lower())
-    chain_ids, invalid_chain = set(), False
-    for item, key in ((chain, "id"), (pair, "chainId")):
-        if key not in item:
+    for value in (body.get("pairAddress", missing), venue.get("address", missing), pair.get("address", missing)):
+        if value is missing:
             continue
-        value = item[key]
+        if not isinstance(value, str) or not _EVM_RE.fullmatch(value):
+            invalid_pool = True
+        else:
+            pools.add(value.lower())
+    chain_ids, invalid_chain = set(), False
+    for value in (chain.get("id", missing), pair.get("chainId", missing)):
+        if value is missing:
+            continue
         if type(value) is int and value > 0:
             chain_ids.add(value)
         elif isinstance(value, str) and len(value) <= 20 and re.fullmatch(r"[0-9]+", value) and int(value) > 0:
@@ -4874,6 +4887,33 @@ def _reported_simulator_identity(response):
             "chain": names.get(next(iter(chain_ids))) if len(chain_ids) == 1 and not invalid_chain else None,
             "chain_ids": chain_ids, "pool_conflict": len(pools) > 1,
             "invalid_pool": invalid_pool, "invalid_response": structure_invalid or invalid_chain}
+
+
+def _simulator_sides_conflict(response, address, same_pool):
+    """Compare optional token declarations only after the response shape is checked."""
+    if not isinstance(response, dict):
+        return False
+    target = address.lower()
+    venue = response.get("pair", {}).get("pair", {})
+    sides = [_market_address_key(side) for side in _declared_pool_sides(venue)]
+    if any(not _EVM_RE.fullmatch(side) for side in sides):
+        return True
+    if len(sides) == 2 and sides[0] == sides[1]:
+        return True
+    counterparts = set(sides) - {target}
+    paired = response.get("withToken", {})
+    if not isinstance(paired, dict):
+        return True
+    if "address" in paired:
+        other = _market_address_key(paired["address"])
+        if not _EVM_RE.fullmatch(other) or other == target:
+            return True
+        counterparts.add(other)
+    if same_pool is not None:
+        tokens = _market_token_sides(same_pool)
+        if target in tokens and all(_EVM_RE.fullmatch(t) for t in tokens):
+            counterparts.update(t for t in tokens if t != target)
+    return len(counterparts) > 1
 
 
 def _pool_correspondence(market, response, address, searched_chain, policy_chain,
@@ -4890,12 +4930,15 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
                                          if chain in _SIMULATOR_CHAIN_IDS}
     identity_issue = _sell_evidence_issue(response, address, policy_chain) in (
         "invalid response structure", "response identifies another token or chain", "invalid simulator metadata")
+    same_pool = (market_pool and market_chain and reported["chain"] == market_chain
+                 and reported["pool"] == market_pool.lower())
     reason = None
     if len(contexts) > 1 or len(chain_ids) > 1:
         reason = "chain_conflict"
     elif reported["pool_conflict"]:
         reason = "pool_conflict"
-    elif reported["invalid_response"] or identity_issue:
+    elif (reported["invalid_response"] or identity_issue
+          or _simulator_sides_conflict(response, address, market if same_pool else None)):
         reason = "invalid_response"
     elif market is None:
         reason = "no_market"
@@ -4921,6 +4964,30 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
     return relation, details
 
 
+def _reference_pool_comparison(chain, reference, details):
+    """Compare only identities qualified by _pool_correspondence, independent of trade success."""
+    def compare(pool):
+        if pool is None:
+            return {"relation": "unknown", "pool_id": None}
+        same = pool == reference if chain == "solana" else pool.lower() == reference.lower()
+        return {"relation": "same" if same else "different", "pool_id": pool}
+
+    market = details["market_pool"] if details["market_chain"] == chain else None
+    # A missing or unidentifiable display market need not obscure a reported venue.
+    # The reported fields already come from the adopted response, never a request
+    # or an attempted retry. A valid pair alone cannot overrule a token/chain conflict.
+    reason = details["reason"]
+    market_gap = (reason in ("no_market", "invalid_pool", "missing_pool") and market is None
+                  or reason == "missing_chain" and details["market_chain"] is None)
+    simulator = None
+    if (chain in _SIMULATOR_CHAINS and _EVM_RE.fullmatch(reference)
+            and details["adopted_response"] in ("default", "retry")
+            and details["reported_chain"] == chain and (reason is None or market_gap)):
+        simulator = details["reported_pool"]
+    return {"chain": chain, "pool_id": reference,
+            "assessment_market": compare(market), "simulator": compare(simulator)}
+
+
 def _reported_max_sell(response, address, chain, pool_link, scope_reason):
     """Expose an exact per-sell source fact without changing risk or venue selection."""
     if not isinstance(response, dict):
@@ -4935,11 +5002,6 @@ def _reported_max_sell(response, address, chain, pool_link, scope_reason):
             or scope_reason not in (None, "missing_pool", "missing_chain")
             or _sim_never_ran(response) or _sell_evidence_issue(response, address, chain)):
         return None
-    paired = response.get("withToken", {})
-    if (not isinstance(paired, dict) or "address" in paired and (
-            not isinstance(paired["address"], str) or not _EVM_RE.fullmatch(paired["address"])
-            or paired["address"].lower() == address.lower())):
-        return None  # tokenWei belongs to the tested token, never the paired asset.
     return {"source": "honeypot.is", "scope": "simulated_transaction", "amount": amount,
             "unit": "token_smallest_unit", "pool_link": pool_link}
 
@@ -4988,7 +5050,11 @@ def _require_assessment_network(result, requested, markets, source, address):
         raise AssessmentScopeError(requested, observed, reason)
 
 
-async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False):
+_NO_REFERENCE_POOL = object()  # An explicit JSON null is invalid, unlike an omitted field.
+
+
+async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False,
+                 reference_pool_id=_NO_REFERENCE_POOL):
     """The core call: a token's risk profile. Fail closed, address validated up front."""
     address = validate_address(address)
     if chain_hint is not None and not isinstance(chain_hint, str):
@@ -4998,6 +5064,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     strict_chain = _canonical_chain(chain_hint)
     if require_requested_network and strict_chain not in _KNOWN_CHAINS:
         raise ValueError("require_requested_network needs a supported explicit chain_hint")
+    if reference_pool_id is not _NO_REFERENCE_POOL:
+        if not require_requested_network:
+            raise ValueError("reference_pool_id requires require_requested_network=true.")
+        if _validated_chain_pool_id(reference_pool_id, strict_chain) is None:
+            raise ValueError("reference_pool_id must be a complete pool ID on the requested network.")
     _begin_request()            # per-request; drained into evidence at the end
     signals, evidence, data_gaps = [], {}, []
     pool_id = None
@@ -5358,6 +5429,9 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         bp = result["evidence"].get("best_pair")
         if isinstance(bp, dict):
             bp.pop("pair_address", None)
+    if reference_pool_id is not _NO_REFERENCE_POOL:
+        result["evidence"]["reference_pool"] = _reference_pool_comparison(
+            strict_chain, reference_pool_id, pool_link_details)
     return result
 
 

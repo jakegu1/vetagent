@@ -69,7 +69,7 @@ curl 'https://vetagent.dev/assess/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2?cha
 
 | Tool | What it does |
 |---|---|
-| **`assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)`** | Core. Aggregates multi-chain liquidity / contract safety (honeypot or rug check) / pool freshness into a structured risk verdict + agent recommendation. |
+| **`assess_token_risk(address, chain_hint?, verbose?, require_requested_network?, reference_pool_id?)`** | Core. Aggregates multi-chain liquidity / contract safety (honeypot or rug check) / pool freshness into a structured risk verdict + agent recommendation. |
 | **`get_token_liquidity(address)`** | Best-pair liquidity snapshot: price, 24h volume, cross-chain count. |
 | **`find_new_hot_pools(chain, limit, listing)`** | Scan a chain (default `solana`); `listing` defaults to `mixed`, or select `trending` for active-pool discovery. |
 
@@ -176,10 +176,21 @@ The [discovery page](https://vetagent.dev/tools/find-new-hot-pools) offers these
 checks per row. A GeckoTerminal source failure can be followed by one explicit
 CoinGecko observation retaining the same network, token, pool ID and specified
 venue. Keep the original failure and the other source's reading separate.
-For token risk, request `require_requested_network=true` and `verbose=true`.
-Compare the adopted provider's `reported_chain` and `reported_pool` with the
-listed pool before interpreting a reported simulation. The engine's displayed
-pool and the pool it requested cannot establish what the provider tested.
+For a token risk check against a known pool, add `require_requested_network=true`
+and `reference_pool_id` to a copy of `assessment_args`. Use a complete unprefixed
+ID on that network, for example `liquidity_args.market_ref.pool_id` when available.
+Use a 20- or 32-byte hex ID on EVM or a case-sensitive base58 ID that decodes to
+32 bytes on Solana. Do not substitute a shortened display value or a composite
+market ID. Supply all fields together in MCP arguments, the JSON body of
+`POST /assess`, or the query of `GET /assess/{address}`. Prefer POST to keep
+addresses out of URLs. Assessment refuses pool selectors such as `pool_id`,
+`market_ref` and `market_id` with HTTP 400 or an MCP tool error.
+
+Example MCP arguments or POST body with synthetic identifiers:
+
+```json
+{"address":"0x1111111111111111111111111111111111111111","chain_hint":"base","require_requested_network":true,"reference_pool_id":"0x2222222222222222222222222222222222222222"}
+```
 
 After checking that the discovered row has `assessment_args`, use the existing local
 adapter to enforce the returned-chain check:
@@ -270,11 +281,21 @@ customer's amount are separate observations. Missing estimates remain unavailabl
 It compares the final displayed market with the venue declared by the simulator response
 the engine retained. `same` means those chain/pool identities match; `different` means the
 comparable identities differ; `unknown` means the comparison could not be established.
-The discovered or alerted pool is not a comparison input. Even when `pool_link` is `same`,
+The caller's pool is outside this two-way comparison. Even when `pool_link` is `same`,
 that discovered pool may differ from both the displayed market and the simulator's venue.
 It does not establish that the discovered pool was simulated, a successful simulation,
 safety, or an exit for a particular wallet or amount. A failed simulation can still identify its venue; read
 `evidence.honeypot.simulation_success` separately.
+
+When `reference_pool_id` is supplied, `evidence.reference_pool` gives the reference
+`chain` and `pool_id` and compares it separately to `assessment_market` and
+`simulator`. Each has a `relation` and an observed `pool_id` (null for `unknown`).
+Both can say `different` while `pool_link` is `same`. Simulator comparison requires
+a 20-byte reference and a qualified venue on Ethereum, BSC or Base. Missing or
+conflicting simulator identity leaves that side unknown. This comparison only
+checks IDs. It cannot select a pool, verify token membership or change the rating.
+If a workflow requires a sale simulation in a specific pool, require a matching
+simulator ID and simulation completion separately, even on a `low` result.
 
 A completed general simulation can coexist with a warning from Honeypot.is's separate
 holder analysis. `evidence.honeypot.holder_analysis.holders` is the sample size.

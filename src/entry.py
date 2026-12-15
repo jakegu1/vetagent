@@ -89,7 +89,7 @@ Registry:     dev.vetagent/vetagent on registry.modelcontextprotocol.io
 
 ## What it does
 
-assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)
+assess_token_risk(address, chain_hint?, verbose?, require_requested_network?, reference_pool_id?)
   Returns risk_level (low | medium | high | unknown), a 0-100 risk_score,
   a confidence level, and every signal that fired with its evidence.
   Checks on every chain: liquidity depth, trading-pair age, cross-chain
@@ -110,6 +110,9 @@ assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)
   This check is unavailable on EVM.
   Use require_requested_network=true with a supported chain_hint for an assessment
   limited to that network. An unconfirmed scope returns a refusal.
+  In that mode, reference_pool_id compares a complete pool ID separately with the
+  displayed market and the simulator's reported venue in evidence.reference_pool.
+  A match does not select a venue or establish that a sale succeeded.
 
 get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?, market_ref?)
   Price, 24h volume, pair count and chains for the primary trading pair.
@@ -973,6 +976,9 @@ class Default(WorkerEntrypoint):
             # otherwise.
             if path == "/assess" and request.method == "POST":
                 tool = "assess_token_risk"
+                if mcp_server._assessment_reference(dict(parse_qsl(parsed.query, keep_blank_values=True))):
+                    raise ValueError("Put reference_pool_id in the POST /assess JSON body with chain_hint "
+                                     "and require_requested_network=true.")
                 body = await _read_json(request)
                 if not isinstance(body, dict) or not body.get("address"):
                     self._record_http_error(request, tool)
@@ -982,17 +988,27 @@ class Default(WorkerEntrypoint):
                 return _json_response(self._record_http(
                     request, "assess_token_risk", await mcp_server._assess_request(
                         body["address"], (body.get("chain_hint"), body.get("chain")),
-                        _truthy(body.get("verbose")), body.get("require_requested_network", False))))
+                        _truthy(body.get("verbose")), body.get("require_requested_network", False),
+                        **mcp_server._assessment_reference(body))))
 
             if path.startswith("/assess/"):
                 tool = "assess_token_risk"
+                # This path uses URL arguments. Do not let a POST body silently
+                # impose a pool requirement that the address path cannot honor.
+                if request.method == "POST":
+                    body = await _read_json(request)
+                    if isinstance(body, dict) and mcp_server._assessment_reference(body):
+                        raise ValueError("Send reference_pool_id with address, chain_hint and "
+                                         "require_requested_network=true in the POST /assess JSON body.")
                 query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
                 hints = [value for key, value in query_pairs if key in ("chain_hint", "chain")]
                 strict = _query_option(query_pairs, "require_requested_network")
                 require_network = False if strict is None else _query_boolean(strict, "require_requested_network")
+                _query_option(query_pairs, "reference_pool_id")  # Reject duplicates before making a dict.
+                options = mcp_server._assessment_reference(dict(query_pairs))
                 return _json_response(self._record_http(
                     request, "assess_token_risk", await mcp_server._assess_request(
-                        path[len("/assess/"):], hints, _truthy(query.get("verbose")), require_network)))
+                        path[len("/assess/"):], hints, _truthy(query.get("verbose")), require_network, **options)))
 
             if path.startswith("/liquidity/"):
                 tool = "get_token_liquidity"

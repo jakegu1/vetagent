@@ -579,6 +579,42 @@ def test_default_generated_monitor_keeps_common_observed_and_structural_rules():
           not receipt["network"] and receipt["protected"])
 
 
+def test_simulator_pool_and_token_claims_reach_the_generated_monitor():
+    """A dynamic dictionary key used to hide both sides underneath a visible container."""
+    import test_upstream_contract as contract
+
+    source = "honeypot.is"
+    claims = {"token.address", "chain.id", "pairAddress", "pair.chainId", "pair.address",
+              "pair.pair", "pair.pair.address", "pair.pair.token0", "pair.pair.token1", "withToken.address"}
+    fields = contract.upstream_fields.build()
+    actual = set(fields.table()[source])
+    with open(contract.BASELINE, encoding="utf-8") as f:
+        recorded = set(json.load(f)["sources"][source]["paths"])
+    check("T161 simulator identity reads are visible at the field analysis fixed point",
+          not getattr(fields, "incomplete", False) and claims <= actual, str(sorted(claims - actual)))
+    check("T161 each simulator identity read is included in the measured baseline",
+          claims <= recorded, str(sorted(claims - recorded)))
+
+    def measurement(pair):
+        samples = [{"pair": {"pair": pair}} for _ in range(contract.MIN_FOR_SHARE)]
+        paths = actual & {"pair.pair", "pair.pair.token0", "pair.pair.token1"}
+        return {source: {"asked": len(samples), "probes": len(samples),
+                         "paths": contract.collect(samples, paths)}}
+
+    good = measurement({"token0": "first", "token1": "second"})
+    bad = measurement({"renamed": "first", "token1": ["second"]})
+    control = _freeze_scenario(good, good, monitor=True)
+    broken = _freeze_scenario(good, bad, monitor=True)
+    names = [name for name, _ in broken["failures"]]
+    check("T161 an unchanged pair passes and a renamed or retyped side is detected",
+          control["results"] == [0] and broken["results"] == [1]
+          and "honeypot.is: pair.pair.token0 still present in every probe" in names
+          and "honeypot.is: pair.pair.token1 sends no new JSON type" in names)
+    check("T161 simulator monitor checks are offline and leave the baseline intact",
+          all(not run["network"] and run["protected"] and run["before"] == run["after"]
+              for run in (control, broken)))
+
+
 def _refusal_diagnostic_scenario():
     """The real monitor, fixed probes and status writer over deterministic transport."""
     import copy
@@ -833,6 +869,9 @@ def test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handof
     check("console preserves concise retry and transport outcomes",
           "rugcheck/fields-03" in receipt["stdout"] and "rate_limited" in receipt["stdout"]
           and "transport_failed" in receipt["stdout"] and "exit=23" in receipt["stdout"])
+    check("production reports a fixed probe ID before each attempt, including retries",
+          "Probing rugcheck/fields-03 attempt 2" in receipt["stdout"]
+          and receipt["stdout"].count("Probing ") == len(receipt["requests"]))
     check("historical source-only records are explicitly insufficient for reconstruction",
           "historical" in receipt["stdout"].lower()
           and "cannot reconstruct" in receipt["stdout"].lower()
@@ -899,6 +938,63 @@ def test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handof
               not nested["network"] and nested["baseline_exact"] and nested["protected"])
 
 
+def test_daily_monitor_keeps_independent_observations_on_timeout():
+    """Exercise the production shell without network, credentials or a writable checkout."""
+    import subprocess
+    import tempfile
+    import textwrap
+    from pathlib import Path
+    from test_bot_commits_stay_green import _find_bash
+
+    workflow = (Path(ROOT) / ".github/workflows/production.yml").read_text(encoding="utf-8")
+    observed = workflow.split("      - name: Record what the upstream", 1)[1]
+    probe, rest = observed.split("      - name: Commit\n", 1)
+    commit, pages = rest.split("      - name: Regenerate the pages that quote it\n", 1)
+    check("the bounded monitor cannot skip independent observations or their pages",
+          "timeout --kill-after=15s 10m " in probe and "id: contract" in probe
+          and "if: ${{ !cancelled() && steps.contract.outcome != 'skipped' }}" in commit
+          and "id: observations" in commit
+          and "if: ${{ !cancelled() && steps.observations.outcome == 'success' }}" in pages)
+    bash, _, why = _find_bash()
+    if not bash:
+        print("  NOTE  daily monitor shell not exercised: %s" % why)
+        return
+    command = textwrap.dedent(probe.split("        run: |\n", 1)[1].split("\n      #", 1)[0])
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        status = root / "bench/production/upstream_contract.json"
+        status.parent.mkdir(parents=True)
+        old = b'{"date":"2020-01-01","status":"green","history":[{"date":"2020-01-01"}]}'
+        stub = root / "tests/test_upstream_contract.py"
+        stub.parent.mkdir()
+        stub.write_text(
+            "import os, sys\n"
+            "sys.path.insert(0, %r)\n" % HERE +
+            "import test_upstream_contract as monitor\n"
+            "case = os.environ['SCENARIO']\n"
+            "if case == 'crash': sys.exit(1)\n"
+            "for key in list(vars(monitor)):\n"
+            "    if key.startswith('test_'): delattr(monitor, key)\n"
+            "if case == 'blind': monitor._UNOBSERVED.append(('rugcheck', 'fixture'))\n"
+            "if case == 'red': monitor._FAILURES.append(('fixture', 'shape changed'))\n"
+            "result = monitor.main()\n"
+            "sys.exit(124 if case == 'timeout' else result)\n", encoding="utf-8")
+        for case in ("timeout", "crash", "blind", "red", "green"):
+            status.write_bytes(old)
+            run = subprocess.run([bash, "-e", "-c", command], cwd=temp, capture_output=True,
+                                 text=True, timeout=20, env=dict(os.environ, SCENARIO=case,
+                                 RUNNER_TEMP=temp, PYTHONDONTWRITEBYTECODE="1"))
+            if case in ("timeout", "crash"):
+                check(case + " fails visibly without advancing the previous green",
+                      run.returncode != 0 and "unavailable" in run.stdout
+                      and status.read_bytes() == old, run.stderr)
+            else:
+                payload = json.loads(status.read_bytes())
+                check(case + " records the completed result and retains history",
+                      run.returncode == 0 and payload["status"] == case
+                      and len(payload["history"]) == 2, run.stderr)
+
+
 def test_freeze_acceptance_uses_the_existing_offline_registration():
     """The additive cases run through the unchanged discovered runner and CI step."""
     with open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8") as f:
@@ -906,7 +1002,9 @@ def test_freeze_acceptance_uses_the_existing_offline_registration():
     check("the observed guard remains registered exactly once",
           workflow.count("run: python tests/test_upstream_contract_is_observed.py") == 1)
     check("the discovered runner sees every new freeze case",
-          sum(name.startswith("test_") for name in globals()) == 17
+          sum(name.startswith("test_") for name in globals()) == 19
+          and callable(globals().get("test_simulator_pool_and_token_claims_reach_the_generated_monitor"))
+          and callable(globals().get("test_daily_monitor_keeps_independent_observations_on_timeout"))
           and callable(globals().get(
               "test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handoff"))
           and all(callable(globals().get(name)) for name in (

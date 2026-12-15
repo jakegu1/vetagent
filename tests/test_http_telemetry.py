@@ -1868,6 +1868,28 @@ async def _t114_assessment(surface, status, *, verbose=True, variant="regular"):
     }, verbose=verbose)
 
 
+def test_t133_report_only_the_observed_simulator_lookup():
+    answer, calls, status = asyncio.run(_t114_assessment("MCP", 404))
+    warnings = [s for s in answer["signals"] if s["category"] == "sellability"]
+    check("T133 simulator 404 preserves the observed gap and market driver",
+          status == 200 and calls == ["market", "ticker", "simulator"]
+          and (answer["risk_level"], answer["risk_score"], answer["driver"]["category"]) == ("high", 78, "liquidity")
+          and "next_action" not in answer and answer["evidence"]["data_gaps"] == [{
+              "dimension": "sellability", "source": "honeypot.is",
+              "reason": "about the token: the sell simulator has no record of this token"}])
+    check("T133 a single simulator's missing record says nothing about every simulator or market legitimacy",
+          len(warnings) == 1 and warnings[0]["severity"] == "warn"
+          and warnings[0]["name"] == "No simulation record from Honeypot.is"
+          and warnings[0]["message"] == "Honeypot.is returned no simulation record for this lookup. "
+          "Sellability remains unverified.")
+    failure, failed_calls, failed_status = asyncio.run(_t114_assessment("MCP", 429))
+    check("T133 a rate limit remains retryable and distinct from no record",
+          failed_status == 200 and calls == failed_calls and failure["risk_level"] == "unknown"
+          and failure["unknown_kind"] == "infrastructure" and failure["next_action"] == "retry"
+          and failure["retry_after_seconds"] > 0
+          and entry._why_unknown(failure) == "infrastructure|sellability:honeypot.is 429")
+
+
 def test_t114_simulator_outage_is_a_visible_gap_without_risk_corroboration():
     from unittest.mock import patch
 
@@ -1902,7 +1924,7 @@ def test_t114_simulator_outage_is_a_visible_gap_without_risk_corroboration():
                       str(signals))
 
         for variant, status, expected in (
-            ("regular", 404, ("high", 78, "sellability", "No simulator has traded this token")),
+            ("regular", 404, ("high", 78, "sellability", "No simulation record from Honeypot.is")),
             ("failed trade", 200, ("high", 78, "sellability", "Sellability unverified")),
             ("tax and holder", 200, ("high", None, "sell_tax", "Extreme transaction tax")),
             ("independent high", 429, ("high", 84, "impersonation", "Almost certainly not the token you meant")),

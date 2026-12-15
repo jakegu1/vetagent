@@ -309,6 +309,31 @@ _POOL_SCOPE_DETAILS_SCHEMA = {
     },
 }
 
+_REFERENCE_COMPARISON_SCHEMA = {
+    "type": "object", "required": ["relation", "pool_id"],
+    "properties": {
+        "relation": {"type": "string", "enum": ["same", "different", "unknown"]},
+        "pool_id": {"type": ["string", "null"], "maxLength": 66,
+                    "description": "Full observed ID on the reference network, or null for unknown."},
+    },
+    "if": {"properties": {"relation": {"const": "unknown"}}},
+    "then": {"properties": {"pool_id": {"type": "null"}}},
+    "else": {"properties": {"pool_id": {"type": "string"}}},
+}
+
+_REFERENCE_POOL_SCHEMA = {
+    "type": "object", "required": ["chain", "pool_id", "assessment_market", "simulator"],
+    "description": "Only with reference_pool_id. Compare the final displayed market and the adopted "
+                   "simulator's reported venue independently to the caller's pool. Simulator comparisons "
+                   "require 20-byte IDs on Ethereum, Base or BSC. A match establishes identity only.",
+    "properties": {
+        "chain": {"type": "string", "enum": list(liquidity_comparison._CHAINS)},
+        "pool_id": {"type": "string", "maxLength": 66, "description": "The caller's reference ID."},
+        "assessment_market": _REFERENCE_COMPARISON_SCHEMA,
+        "simulator": _REFERENCE_COMPARISON_SCHEMA,
+    },
+}
+
 _NETWORK_SELECTION_SCHEMA = {
     "type": "object",
     "description": "Requested network, observed market scope and outcome of the extra DexScreener lookup. "
@@ -379,6 +404,7 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
+            "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {
                 "type": "object",
                 "description": "Optional per-sell cap reported by the adopted successful Honeypot.is simulation. "
@@ -496,6 +522,9 @@ TOOLS = [
             "pool of the adopted simulator response. same/different describe those identities; "
             "unknown means the comparison could not be established. This does not compare a "
             "discovered or alerted pool, and same does not establish a successful simulation.\n"
+            "For a separate comparison to your pool, supply reference_pool_id in strict network mode. "
+            "evidence.reference_pool compares each venue independently. It does not select a pool, "
+            "verify token membership, or show that a sale succeeded.\n"
             "Reports observable on-chain risk only. Not financial advice, does not size "
             "positions, and cannot see off-chain risk such as team behaviour, social "
             "engineering, or a rug executed through governance. Treat 'low' as 'no fatal "
@@ -517,8 +546,18 @@ TOOLS = [
                             "description": "Return full upstream evidence. Off by default to save tokens."},
                 "require_requested_network": {"type": "boolean", "default": False,
                                               "description": "Require verified evidence for chain_hint."},
+                "reference_pool_id": {
+                    "type": "string", "minLength": 32, "maxLength": 66,
+                    "pattern": "^(0x([0-9a-fA-F]{40}|[0-9a-fA-F]{64})|[1-9A-HJ-NP-Za-km-z]{32,44})$",
+                    "description": "Compare a complete pool ID with require_requested_network=true and "
+                                   "a supported chain_hint. EVM IDs are 20 or 32 bytes. Solana IDs must "
+                                   "decode to 32 bytes and preserve case. No simulator venue is requested.",
+                },
             },
             "required": ["address"],
+            "if": {"required": ["reference_pool_id"]},
+            "then": {"required": ["chain_hint", "require_requested_network"],
+                     "properties": {"require_requested_network": {"const": True}}},
         },
         "outputSchema": _ASSESS_OUTPUT_SCHEMA,
         "annotations": {"readOnlyHint": True, "openWorldHint": True,
@@ -975,7 +1014,24 @@ def _assessment_scope_error(error):
     return isinstance(error, getattr(risk, "AssessmentScopeError", ()))
 
 
-async def _assess_request(address, hints, verbose, require_requested_network=False):
+def _assessment_reference(fields):
+    """Reject venue selectors on assessment, without rejecting unrelated client metadata."""
+    for key in fields:
+        # Query serializers commonly use market_ref[pool_id] or market_ref.pool_id.
+        field = key.partition("[")[0].partition(".")[0]
+        if key != "reference_pool_id" and field.replace("_", "").replace("-", "").lower() in (
+            "marketref", "marketid", "marketsource", "marketdex", "marketaddress",
+            "pool", "poolid", "poolref", "pooladdress", "poolurl", "pair", "pairid", "pairaddress",
+            "targetpool", "targetpoolid", "requestedpool", "requestedpoolid", "referencepool", "referencepoolid",
+        ):
+            raise ValueError("Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
+                             "require_requested_network=true to compare venues, or get_token_liquidity "
+                             "to look up a specific market.")
+    # Forward explicit null for validation. Omission preserves the original call.
+    return {"reference_pool_id": fields["reference_pool_id"]} if "reference_pool_id" in fields else {}
+
+
+async def _assess_request(address, hints, verbose, require_requested_network=False, **options):
     if type(address) is not str:
         raise ValueError("address must be a token address string.")
     if type(require_requested_network) is not bool:
@@ -996,8 +1052,8 @@ async def _assess_request(address, hints, verbose, require_requested_network=Fal
     if require_requested_network:
         if requested not in risk._KNOWN_CHAINS:
             raise ValueError("require_requested_network needs an explicit supported chain_hint.")
-        return await risk.assess(address, chain_hint, verbose, require_requested_network=True)
-    return await risk.assess(address, chain_hint, verbose)
+        return await risk.assess(address, chain_hint, verbose, require_requested_network=True, **options)
+    return await risk.assess(address, chain_hint, verbose, **options)
 
 
 _DISCOVERY_AMOUNTS = ("min_liquidity_usd", "min_volume_24h_usd")
@@ -1034,12 +1090,14 @@ async def _call_tool(req_id, params):
     try:
         if name == "assess_token_risk":
             hint = args.get("chain_hint")
+            if "reference_pool_id" in args and (type(hint) is not str or not hint.strip()):
+                raise ValueError("reference_pool_id requires an explicit supported chain_hint.")
             # Only REST documents chain as an alias. A second explicit value may
             # conflict, but a lone extra field must not replace MCP's default scope.
             hints = (hint, args.get("chain")) if hint else (hint,)
             result = await _assess_request(
                 args.get("address", ""), hints, _as_bool(args.get("verbose", False)),
-                args.get("require_requested_network", False))
+                args.get("require_requested_network", False), **_assessment_reference(args))
         elif name == "get_token_liquidity":
             context = liquidity_comparison.validate_context(args.get("comparison_context", []))
             options = ({"include_known_address_balances": True}
