@@ -930,19 +930,24 @@ def _driver_phrase(driver):
     return '"%s" (%s)' % (_ascii_safe(driver["name"], 60), _ascii_safe(driver["category"], 24))
 
 
-def _finalize(address, signals, evidence, data_gaps):
+def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
     """Roll everything up. Fail closed: a missing critical dimension means unknown,
     never an optimistic default.
     """
     result = {"address": address, "signals": signals, "evidence": evidence}
-    if data_gaps:
-        evidence["data_gaps"] = data_gaps
+    # A rejected recheck is reportable evidence, outside the original risk calculation.
+    reported_gaps = data_gaps
+    if recheck_gap is not None:
+        reported_gaps = [*data_gaps, recheck_gap]
+        evidence["sell_evidence_conflict"] = True
+    if reported_gaps:
+        evidence["data_gaps"] = reported_gaps
     observation = _sell_observation(evidence, data_gaps)
 
     if not any(s["category"] != "price_movement" for s in signals):
         result.update(risk_level="unknown", risk_score=0, confidence="low",
                       recommendation="Not enough data to judge. Verify the address and retry; do not act on this result.")
-        _unknown_guidance(result, data_gaps)
+        _unknown_guidance(result, reported_gaps)
         if observation:
             result["recommendation"] += " " + observation
         return result
@@ -1076,7 +1081,7 @@ def _finalize(address, signals, evidence, data_gaps):
             "unknown": "Not assessed. A critical check could not be completed, so this is NOT a low-risk result and must not justify a trade. See evidence.data_gaps.",
         }[level])
     if level == "unknown":
-        _unknown_guidance(result, data_gaps)
+        _unknown_guidance(result, reported_gaps)
         # An `unknown` used to end there, and everything the engine DID find stayed in
         # signals[] where only a caller who walks the list would see it. On Solana that
         # meant a mint with a transfer hook installed and a clean mint returned the same
@@ -3277,10 +3282,14 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
     return "; ".join(issues) or None
 
 
+def _sell_evidence_conflicts(issue):
+    conflicts = (_SELL_ERROR_CONFLICT, _SELL_SUMMARY_CONFLICT, _HOLDER_SELL_CONFLICT)
+    return [part for part in (issue or "").split("; ") if part in conflicts]
+
+
 def _sell_evidence_gap(signals, data_gaps, issue):
     # Keep one scored warning for the response, even when several fields disagree.
-    conflicts = (_SELL_ERROR_CONFLICT, _SELL_SUMMARY_CONFLICT, _HOLDER_SELL_CONFLICT)
-    kind = _EVIDENCE_CONFLICT if any(part in conflicts for part in issue.split("; ")) else _UPSTREAM_FAILED
+    kind = _EVIDENCE_CONFLICT if _sell_evidence_conflicts(issue) else _UPSTREAM_FAILED
     data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                       "reason": _gap(kind, issue)})
     signals.append(_sig("warn", "Sellability unverified",
@@ -4942,6 +4951,21 @@ def _simulator_sides_conflict(response, address, same_pool):
     return len(counterparts) > 1
 
 
+def _recheck_conflict_gap(response, issue, address, chain, pool, market):
+    conflicts = _sell_evidence_conflicts(issue)
+    if not conflicts or chain not in _SIMULATOR_CHAINS:
+        return None
+    identity = _reported_simulator_identity(response)
+    if (identity["invalid_response"] or identity["chain"] != chain
+            or identity["pool"] != pool.lower()
+            or _market_address_key(response.get("token", {}).get("address")) != _market_address_key(address)
+            or _simulator_sides_conflict(response, address, market)):
+        return None
+    detail = "; ".join(conflicts) + " on the requested-pool recheck (response not adopted)"
+    return {"dimension": "sellability", "source": "honeypot.is",
+            "reason": _gap(_EVIDENCE_CONFLICT, detail)}
+
+
 def _pool_correspondence(market, response, address, searched_chain, policy_chain,
                          requested_chain, requested_pool, adopted_response, retry):
     """Compare full identities against the final display market; render only afterwards."""
@@ -5102,6 +5126,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     displayed_market = None
     zero_estimate = None
     hp, hp_chain, requested_chain, requested_pool, scope_retry = None, None, None, None, None
+    recheck_gap = None
     adopted_response = "none"
 
     # Which chain this answer is about, recorded before anything is concluded from it.
@@ -5322,14 +5347,17 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             retry = await _fetch_json("%s&pair=%s" % (hp_url, hp_pair),
                                       mark_missing=True)
             scope_retry = {"requested_pool": hp_pair, "response": retry, "accepted": False}
+            retry_issue = _sell_evidence_issue(retry, address, hp_chain, hp_pair)
             if (retry is not None and retry is not NO_DATA
-                    and not _sell_evidence_issue(retry, address, hp_chain, hp_pair)
-                    and not _sim_failed(retry)):
+                    and not retry_issue and not _sim_failed(retry)):
                 hp = retry
                 issue = None
                 replaced = True
                 requested_pool, adopted_response = hp_pair, "retry"
                 scope_retry["accepted"] = True
+            else:
+                recheck_gap = _recheck_conflict_gap(
+                    retry, retry_issue, address, hp_chain, hp_pair, displayed_market)
 
         if unscoped:
             _our_coverage_gap(data_gaps, signals, "sellability", "honeypot.is",
@@ -5415,7 +5443,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             "An upstream was unreachable, so up to %d seconds old data was used."
             % max(a for _, a in stale), "freshness"))
 
-    result = _finalize(address, signals, evidence, data_gaps)
+    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap)
+    if recheck_gap is not None:
+        result["recommendation"] += " The requested-pool recheck was not adopted."
+        if result["risk_level"] != "unknown":
+            result["recommendation"] += " Its conflicting sell evidence needs manual review."
     _attach_network_selection(result, selection, observed_chain)
     if selection.get("status") == "different":
         result["recommendation"] = ("You requested %s. This assessment covers %s only. "
