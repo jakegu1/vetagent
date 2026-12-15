@@ -993,6 +993,13 @@ class Default(WorkerEntrypoint):
 
             if path.startswith("/assess/"):
                 tool = "assess_token_risk"
+                # This path uses URL arguments. Do not let a POST body silently
+                # impose a pool requirement that the address path cannot honor.
+                if request.method == "POST":
+                    body = await _read_json(request)
+                    if isinstance(body, dict) and mcp_server._assessment_reference(body):
+                        raise ValueError("Send reference_pool_id with address, chain_hint and "
+                                         "require_requested_network=true in the POST /assess JSON body.")
                 query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
                 hints = [value for key, value in query_pairs if key in ("chain_hint", "chain")]
                 strict = _query_option(query_pairs, "require_requested_network")
