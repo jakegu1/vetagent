@@ -6039,6 +6039,49 @@ def test_t138_market_only_gaps_and_simulator_identity_controls():
                 check(tag + "no ranking, scoring, gap or read changes", baseline == actual and bool(actual[2]))
 
 
+def test_t138_venue_comparisons_require_consistent_declared_token_sides():
+    import test_risk as fixtures
+    pool, other, third = ("0x" + byte * 20 for byte in ("ab", "cd", "52"))
+    row = dict(fixtures._t030_pair(reserves=False), pairAddress=pool)
+    target, quote = (row[key]["address"].lower() for key in ("baseToken", "quoteToken"))
+    for interface in ("get", "post", "mcp"):
+        args = dict(address=target, chain_hint="eth", verbose=True,
+                    require_requested_network=True, reference_pool_id=pool)
+        baseline = _t138_request(interface, args, pairs=[row], simulation=fixtures._t092_report(pool))
+        for name, venue, sides, paired, conflict in (
+                ("optional fields omitted", pool, (), None, False),
+                ("reversed", pool, (quote, target), quote, False),
+                ("single side", pool, (target,), quote, False),
+                ("independent venue", other, (third, target), third, False),
+                ("duplicate target", pool, (target, target), None, True),
+                ("target as counterasset", pool, (), target, True),
+                ("wrong quote", pool, (target, third), None, True),
+                ("wrong paired token", pool, (), third, True),
+                ("conflicting declarations", other, (third, target), quote, True),
+                ("incomplete counterasset", pool, (target, quote + "\n"), None, True),
+                ("incomplete independent side", other, (third + "\n", target), None, True)):
+            report = fixtures._t092_report(venue)
+            report["simulationResult"]["maxSell"] = {"tokenWei": "5"}
+            if sides:
+                report["pair"] = {"pair": dict(zip(("token0", "token1"), sides))}
+            if paired:
+                report["withToken"] = {"address": paired}
+            status, answer, calls = _t138_request(interface, args, pairs=[row], simulation=report)
+            tag = "T138 %s %s " % (interface, name)
+            ev = answer["evidence"]
+            link = "same" if venue == pool else "different"
+            simulator = None if conflict else (link, venue)
+            check(tag + "qualifies only the simulator identity and related sell cap",
+                  ev.get("reference_pool") == _t138_expected("ethereum", pool, ("same", pool), simulator)
+                  and ev["pool_link"] == ("unknown" if conflict else link)
+                  and ev["pool_link_details"]["reason"] == ("invalid_response" if conflict else None)
+                  and ("max_sell" not in ev if conflict else ev["max_sell"]["pool_link"] == link))
+            check(tag + "retains the market, rating and provider reads",
+                  status == 200 and calls == baseline[2] and answer["risk_level"] == "low"
+                  and answer["risk_score"] == baseline[1]["risk_score"]
+                  and ev["best_pair"] == baseline[1]["evidence"]["best_pair"])
+
+
 def test_t138_assessment_never_silently_accepts_a_pool_selector():
     import test_risk as fixtures
     market, reference = "0x" + "ab" * 20, "0x" + "cd" * 20
