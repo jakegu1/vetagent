@@ -101,7 +101,9 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     var reason = typeof gap.reason === 'string' ? gap.reason : '';
     var label = checkName(gap.dimension);
     var sentence = label + ' is unverified.';
-    if (/^upstream request failed\b/i.test(reason)) {
+    if (/^sell evidence conflict\b/i.test(reason)) {
+      sentence = 'The simulation and holder sell evidence conflict.';
+    } else if (/^upstream request failed\b/i.test(reason)) {
       sentence = label + ' could not be completed because its provider request failed.';
     } else if (gap.dimension === 'sellability') {
       var hp = evidence.honeypot || {};
@@ -117,7 +119,7 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
         sentence = 'The sell simulation did not complete. Selling remains unverified.';
       }
     }
-    var detail = reason.replace(/^(?:our coverage gap|upstream request failed|about the token):?\s*/i, '');
+    var detail = reason.replace(/^(?:our coverage gap|upstream request failed|about the token|sell evidence conflict):?\s*/i, '');
     return '<li><strong>' + esc(label) + '</strong>: ' + esc(sentence) +
       '<span class="gap-source">Provider: ' + esc(gap.source || 'Not reported') +
       (detail ? '. Source detail: ' + esc(detail) : '. No reason was supplied.') + '</span></li>';
@@ -185,16 +187,20 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
       return gapExplanation(gap, evidence);
     }).join('') + '</ul>' : '<p>The response did not name the incomplete check.</p>';
     var action = 'Keep automated actions paused. ';
+    var conflict = gaps.some(function (gap) { return /^sell evidence conflict\b/i.test(gap.reason || ''); });
     if (value.next_action === 'retry') {
       var delay = value.retry_after_seconds;
       action += typeof delay === 'number' && Number.isInteger(delay) && delay > 0 ?
         'Wait ' + delay + ' seconds, then retry once. Review the new result before proceeding.' :
         'The response advises a retry but provides no valid wait time.';
-      if (value.unknown_kind === 'mixed') {
+      if (conflict) {
+        action += ' Retry only for the temporary failure. The conflicting sell evidence needs manual review.';
+      } else if (value.unknown_kind === 'mixed') {
         action += ' Other checks may still be missing after a retry; it does not guarantee a complete assessment.';
       }
     } else if (value.next_action === 'abstain') {
-      action += 'Verify the missing checks independently before proceeding.';
+      action += conflict ? 'Review the conflicting sell evidence manually before proceeding.' :
+        'Verify the missing checks independently before proceeding.';
       if (gaps.some(function (gap) { return gap.dimension === 'sellability'; })) {
         action += ' An existing holding needs a separate check for its actual pool and intended amount.';
       }

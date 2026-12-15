@@ -505,6 +505,7 @@ _GAP_CLASSES = (
     # future unclassified gap, which is the same shape as not measuring it at all.
     ("score is provisional", "score provisional"),
     ("does not cover", "chain not covered"),
+    ("sell evidence conflict", "evidence conflict"),
     ("distinct-seller", "contested"),
     ("no record", "no record"),
     ("simulation failed", "simulation failed"),
@@ -524,7 +525,7 @@ def _why_unknown(answer):
     """Why an answer is `unknown`, in words this module chose -- "" for any other answer.
 
     "infrastructure|liquidity:dexscreener 429,geckoterminal 429|sellability:no record".
-    Built only from `unknown_kind` (one of three values), the gap's dimension, a fixed list
+    Built only from the allowlisted `unknown_kind`, the gap's dimension, a fixed list
     of reason classes, and upstream names with a three-digit status matched against a
     fixed list. Upstream text is never copied, so an address inside a revert message has
     nowhere to go (W35; the no-address rule in `_record`).
@@ -532,7 +533,7 @@ def _why_unknown(answer):
     if not isinstance(answer, dict) or answer.get("risk_level") != "unknown":
         return ""
     kind = str(answer.get("unknown_kind") or "")
-    if kind not in ("infrastructure", "coverage", "mixed"):
+    if kind not in ("infrastructure", "coverage", "mixed", "evidence_conflict"):
         kind = "unstated"
     return "|".join([kind] + _gap_tags(answer))[:160]
 

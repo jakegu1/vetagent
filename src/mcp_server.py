@@ -437,7 +437,7 @@ _ASSESS_OUTPUT_SCHEMA = {
                            "as zero. Bytecode may use a longer cache TTL. "
                            "Zero means no positive local cache residence was recorded; it does not "
                            "prove that upstream observations are live or currently executable."},
-        "unknown_kind": {"type": "string", "enum": ["infrastructure", "coverage", "mixed"],
+        "unknown_kind": {"type": "string", "enum": ["infrastructure", "coverage", "mixed", "evidence_conflict"],
                          "description": "Present only when risk_level is unknown."},
         "next_action": {"type": "string", "enum": ["retry", "abstain"]},
         "retry_after_seconds": {"type": "integer"},
@@ -510,12 +510,12 @@ TOOLS = [
             "Identified liquidity-pool accounts are excluded when matching identities are available; "
             "otherwise the reported share may include pools. This check is unavailable on EVM.\n"
             "IMPORTANT: risk_level 'unknown' means a critical check could not be completed. "
-            "It is NOT a low-risk result and must not be used to justify a trade; "
-            "evidence.data_gaps lists exactly what was missing, and unknown_kind says whose "
-            "gap it is: 'infrastructure' and 'mixed' mean an upstream of ours failed and come "
-            "with next_action 'retry' and retry_after_seconds (in a 'mixed' answer the rest "
-            "was worked out without that upstream, so the retry can change any of it); "
-            "'coverage' comes with 'abstain'. "
+            "It is NOT a low-risk result and must not be used to justify a trade. "
+            "Read unknown_kind and evidence.data_gaps for each missing or contradictory check. "
+            "An 'infrastructure' unknown advises 'retry' once after retry_after_seconds. "
+            "'coverage' and 'evidence_conflict' use 'abstain'. Conflicting sell evidence needs manual review. "
+            "A 'mixed' unknown advises 'retry' only for a temporary upstream failure and 'abstain' otherwise. "
+            "A retry can retrieve missing evidence. Review any conflict before proceeding. "
             "'confidence' measures how "
             "complete the input data was, not how safe the token is.\n"
             "evidence.pool_link compares the final displayed market with the source-reported "

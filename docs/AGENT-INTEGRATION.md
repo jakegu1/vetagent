@@ -533,8 +533,11 @@ requires dictionary result/content, and accepts a present `isError` only when ex
 It never parses text content as a fallback or handles a batch envelope as a single response.
 
 An infrastructure/mixed unknown advises retry only when `next_action` is exactly `retry` and
-the delay is an exact non-boolean integer from 1 through 2147483647. Coverage unknowns always
-abstain. Missing kind or invalid/contradictory retry guidance also abstains, regardless of score.
+the delay is an exact non-boolean integer from 1 through 2147483647. Coverage unknowns and
+`evidence_conflict` always call for abstention. Review conflicting simulation and holder sell
+evidence manually. A mixed response calls for a retry only if a separate temporary upstream
+failure is present. Keep automated actions paused while reviewing the conflict. Missing kind or
+invalid retry guidance also leads to abstention, regardless of score.
 Only retry advice carries a delay; all other results carry null. No sleep or retry is executed.
 
 Retry at most once. The caller owns the attempt history: for a response received after that

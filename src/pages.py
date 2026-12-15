@@ -257,9 +257,9 @@ response modes include it when available.</td></tr>
 is. An answer using stale fallback after an upstream failure is at most <code>medium</code>.
 Fresh cache reuse alone does not lower confidence.</td></tr>
 <tr><td><code>unknown_kind</code>, <code>next_action</code></td><td>Only on
-<code>unknown</code>: whether to retry (our upstream failed) or abstain (a fact about the token,
-or a chain we do not cover). An answer can hold both, and then it says both and retries for the
-half that is ours.</td></tr>
+<code>unknown</code>. Retry only for a temporary upstream failure. Abstain when the
+remaining gaps have no retryable cause. <code>evidence_conflict</code> calls for manual review
+of conflicting sell evidence. A mixed response can include a temporary failure and a conflict.</td></tr>
 <tr><td><code>checked_at</code>, <code>evidence_max_age_seconds</code></td><td>When the answer was
 made, and a request-level upper bound on local cache residence observed when JSON is returned
 from cache and usable cached bytecode is reused during the request. JSON later rejected or
@@ -336,11 +336,12 @@ will not change that. Either the token cannot be checked &mdash; no trading pair
 record, a sell simulation that reverted, no pool priced in an asset whose value can be verified
 &mdash; or this tool does not cover the chain, which is our gap and says nothing about the
 token: no sell simulator covers Solana. The recommendation names which.</td><td><code>abstain</code> &mdash; retrying will not change it</td></tr>
-<tr><td><code>mixed</code></td><td>An upstream of ours failed, and something else is missing beside
-it: a chain we do not cover, or a fact about the token. The rest of the answer was worked out without
-what the outage hid &mdash; which chain the token is on, which pool to test &mdash; so the retry can
-change any of it, in either direction. The recommendation says which halves are in
-play.</td><td><code>retry</code>, once, after <code>retry_after_seconds</code></td></tr>
+<tr><td><code>evidence_conflict</code></td><td>The simulator response and holder sell evidence
+disagree. Keep automated actions paused pending manual review.</td><td><code>abstain</code></td></tr>
+<tr><td><code>mixed</code></td><td>More than one kind of gap is present. Read each reason and
+manually review any sell evidence conflict.</td><td><code>retry</code> once after
+<code>retry_after_seconds</code> for a temporary upstream failure, or <code>abstain</code> when
+there is no retryable failure</td></tr>
 </table>
 <p>Retry at most once. An agent that retries every <code>unknown</code> until it gets an answer
 has turned "we could not check" into "we checked", which is exactly the mistake the verdict exists
@@ -355,8 +356,8 @@ terms:</p>
   {"dimension": "sellability", "source": "rugcheck",
    "reason": "our coverage gap: the sell simulator does not cover solana"}
 ]</code></pre>
-<p>Every reason opens with one of exactly three phrases, and that phrase is the whole of what
-your agent needs to decide what to do next. The detail after it is for a human reading the log.</p>
+<p>The opening phrase classifies the gap. The detail helps with review. Use
+<code>next_action</code> for the response as a whole.</p>
 <table>
 <tr><th>Reason begins with</th><th>Means</th><th>Worth retrying?</th></tr>
 <tr><td><code>upstream request failed</code></td><td>Ours, and temporary: a source did not answer.
@@ -369,6 +370,8 @@ The detail after the prefix says which shape, and names an expiry when there is 
 not on any retry you would make</td></tr>
 <tr><td><code>about the token</code></td><td>What came back does not contain it. A finding, or the
 absence of one.</td><td>No</td></tr>
+<tr><td><code>sell evidence conflict</code></td><td>The sell observations disagree and require
+manual review.</td><td>No</td></tr>
 </table>
 <p>Some details you will see after those prefixes:</p>
 <table>
@@ -409,8 +412,8 @@ daily reading of the live rate is in
 _UNKNOWN_JSONLD = """{"@context":"https://schema.org","@type":"FAQPage","url":"https://vetagent.dev/unknown",
 "mainEntity":[
 {"@type":"Question","name":"What does a risk_level of unknown mean in VetAgent?","acceptedAnswer":{"@type":"Answer","text":"A critical check - liquidity or sellability - could not be completed. It is not a low-risk result and must never be used to justify a trade."}},
-{"@type":"Question","name":"Should an AI agent retry an unknown answer?","acceptedAnswer":{"@type":"Answer","text":"Only when next_action is retry, which is exactly when an upstream of ours failed - unknown_kind infrastructure or mixed - and only once, after retry_after_seconds. A coverage unknown will not change on retry: abstain. A mixed unknown is that failure beside something else missing, and the rest of the answer was worked out without what the outage hid, so the retry can change any of it, in either direction."}},
-{"@type":"Question","name":"Where does VetAgent say why an answer is unknown?","acceptedAnswer":{"@type":"Answer","text":"evidence.data_gaps lists each missing check with its reason. Every reason begins with one of three phrases: 'upstream request failed' (ours and temporary - retry once), 'our coverage gap' (ours not the token's - no retry you would make closes it, and the detail names an expiry when there is one) or 'about the token' (what came back does not contain it - do not retry)."}}]}"""
+{"@type":"Question","name":"Should an AI agent retry an unknown answer?","acceptedAnswer":{"@type":"Answer","text":"Only when next_action is retry, once after retry_after_seconds, to recover missing upstream data. Conflicting sell evidence needs manual review even when a separate upstream failure can be retried."}},
+{"@type":"Question","name":"Where does VetAgent say why an answer is unknown?","acceptedAnswer":{"@type":"Answer","text":"evidence.data_gaps lists each missing check with its reason. Each reason begins with 'upstream request failed', 'our coverage gap', 'about the token', or 'sell evidence conflict'. Read the detail for each gap and use next_action for the response as a whole."}}]}"""
 
 UNKNOWN_HTML = render_page(
     "/unknown", "What 'unknown' means in a token risk check, and what an AI agent should do - VetAgent",
