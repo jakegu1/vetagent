@@ -6105,7 +6105,9 @@ def test_t138_assessment_never_silently_accepts_a_pool_selector():
             ("pool_id", reference), ("market_id", reference), ("market_dex", "uniswap"),
             ("market_source", "dexscreener"), ("pairAddress", reference), ("pool", ""),
             ("market_ref", {"pool_id": reference}), ("referencePoolId", reference),
-            ("target_pool_id", reference), ("pair_id", reference), ("pool_address", reference))]
+            ("target_pool_id", reference), ("pair_id", reference), ("pool_address", reference),
+            ("market_ref[pool_id]", reference), ("market_ref.market_id", reference),
+            ("pool_id[]", reference), ("reference_pool_id[]", reference))]
         mistakes += [(dict(strict, pool_id=market), {}), (dict(strict, market_ref=None), {})]
         if interface == "post":
             mistakes += [(args, {"post_query": {key: reference}}) for key in ("pool_id", "reference_pool_id")]
@@ -6116,6 +6118,23 @@ def test_t138_assessment_never_silently_accepts_a_pool_selector():
             check("T138 %s selector %d fails before reads with a safe correction" % (interface, index),
                   refused and not calls and "reference_pool_id" in str(error)
                   and "risk_level" not in str(error) and "0x" not in str(error))
+
+
+def test_t138_mcp_reference_needs_its_own_chain_hint():
+    import test_risk as fixtures
+    pool = "0x" + "ab" * 20
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress=pool)
+    options = dict(address=pair["baseToken"]["address"], chain="eth", require_requested_network=True)
+    kwargs = {"pairs": [pair], "simulation": fixtures._t092_report(pool)}
+    for blank in (" ", "\t", ""):
+        status, error, calls = _t138_request("mcp", dict(options, chain_hint=blank, reference_pool_id=pool), **kwargs)
+        check("T138 MCP reference refuses blank hints despite a chain alias",
+              status == 200 and error.get("isError") is True and not calls and "chain_hint" in str(error)
+              and "0x" not in str(error) and "risk_level" not in str(error))
+    for extra in (dict(chain_hint=" "), dict(chain_hint="eth", reference_pool_id=pool)):
+        status, result, calls = _t138_request("mcp", dict(options, **extra), **kwargs)
+        check("T138 MCP keeps legacy requests and explicit supported reference hints",
+              status == 200 and result.get("risk_level") == "low" and bool(calls))
 
 
 def test_t138_assessment_path_cannot_ignore_pool_fields_in_post_body():
