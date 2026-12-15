@@ -211,6 +211,9 @@ def _domain_rows(resp, query_id, since, domain_out, *, window="raw", cap=None,
                 raise ValueError("invalid projected column")
             for key in numbers:
                 _count(row[key])
+            if query_id == "Q7" and any(_count(row[key]) > _count(row["mcp_n"])
+                                        for key in ("mcp_errors", "mcp_results")):
+                raise ValueError("MCP outcome count exceeds calls")
             value = _count(row["calls"] if query_id == "Q1" else row["n"])
             if value > 0:
                 rec = domains.setdefault(schema, {"groups": 0, "count": 0})
