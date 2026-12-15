@@ -5867,6 +5867,236 @@ def test_batch_strict_assessment_mcp_contract():
                   and "private" not in str(reply) and "Tool execution failed" not in str(reply))
 
 
+def _t138_request(interface, args, *, pairs=(), simulation=None, duplicate=False, post_query=None):
+    """Exercise the real Worker with synthetic responses and inspect its telemetry."""
+    from urllib.parse import urlencode
+    import test_http_telemetry as runtime
+
+    calls, recorded = [], []
+
+    async def fetch(url, *positional, **options):
+        calls.append((url, positional, options))
+        if "/latest/dex/tokens/" in url:
+            return {"pairs": list(pairs)}
+        if "honeypot.is" in url:
+            return simulation
+        if "/token-pairs/" in url:
+            return []
+        return {"pairs": [], "data": []} if "rugcheck" not in url else None
+
+    class Request(runtime.FakeRequest):
+        async def json(self):
+            return {"jsonrpc": "2.0", "id": 138, "method": "tools/call",
+                    "params": {"name": "assess_token_risk", "arguments": args}}
+
+        async def text(self):
+            return json.dumps(args)
+
+    path = "/mcp" if interface == "mcp" else "/assess"
+    if post_query:
+        path += "?" + urlencode(post_query)
+    if interface == "get":
+        query = [(k, v) for k, v in args.items() if k != "address"]
+        if duplicate:
+            query.append(("reference_pool_id", args["reference_pool_id"]))
+        path += "/" + args["address"] + "?" + urlencode(query)
+    request = Request("https://offline.invalid" + path, method="GET" if interface == "get" else "POST",
+                      headers={"x-mcp-client": "vetagent-manual-probe"})
+    with (patch.object(runtime.entry, "_record", lambda _, b, d: recorded.append((b, d))),
+          patch.object(risk, "_fetch_json", fetch), patch.object(risk, "_owner_powers", return_value=None),
+          patch.object(risk, "_now_iso", lambda: "2026-12-12T00:00:00Z")):
+        response = asyncio.run(runtime.entry.Default().fetch(request))
+    log = json.dumps(recorded)
+    check("T138 telemetry contains no token, reference, or source records",
+          len(recorded) == 1 and args["address"] not in log and "0x" not in log
+          and not any(key in log for key in ("reference_pool", "pairAddress", "baseToken", "simulationResult")))
+    answer = json.loads(response.body)
+    if interface == "mcp":
+        result = answer.get("result", {})
+        if result.get("isError"):
+            return response.status, result, calls
+        answer = result.get("structuredContent") or {}
+        check("T138 MCP text and structured content agree", bool(answer)
+              and json.loads(result["content"][0]["text"]) == answer)
+    return response.status, answer, calls
+
+
+def test_t138_reference_requires_explicit_strict_scope_and_complete_private_input():
+    token, pool = "0x" + "ef" * 20, "0x" + "ab" * 20
+    args = {"address": token, "chain_hint": "eth", "require_requested_network": True, "reference_pool_id": pool}
+    invalid = [dict(args, reference_pool_id=value)
+               for value in (None, "", [], {"pool": pool}, True, 12, pool[:-1], " " + pool, pool + "\n",
+                             pool + "-" + token + "-" + pool, "A" * 43, "0x" + "ab" * 32 + "f")]
+    invalid += [{"address": token, "chain_hint": "eth", "reference_pool_id": pool},
+                {"address": token, "require_requested_network": True, "reference_pool_id": pool},
+                dict(args, require_requested_network=False), dict(args, chain_hint="unrecognized"),
+                dict(args, chain="bsc"), dict(args, address="A" * 43, chain_hint="solana"),
+                dict(args, address="A" * 43, chain_hint="solana", reference_pool_id="z" * 44)]
+    for interface in ("get", "post", "mcp"):
+        cases = invalid + ([args] if interface == "get" else
+                           [dict(args, require_requested_network=v) for v in (1, "true", None)])
+        for i, opts in enumerate(cases):
+            status, error, calls = _t138_request(interface, opts, duplicate=opts is args)
+            refused = (status == 200 and error.get("isError") is True and "structuredContent" not in error
+                       and "Tool execution failed" not in str(error) if interface == "mcp"
+                       else status == 400 and error.get("error") == "invalid_request")
+            check("T138 invalid %s input %d fails privately before reads" % (interface, i),
+                  refused and not calls and "0x" not in str(error) and "A" * 43 not in str(error)
+                  and "z" * 44 not in str(error))
+
+        import test_risk as fixtures
+        for rows in ([], [fixtures._t030_pair(chain="bsc", reserves=False)]):
+            status, error, calls = _t138_request(interface, args, pairs=rows)
+            check("T138 " + interface + " keeps strict network refusals",
+                  bool(calls) and "assessment_scope_unconfirmed" in str(error)
+                  and "risk_level" not in str(error) and pool not in str(error)
+                  and (status == 200 and error.get("isError") and "structuredContent" not in error
+                       if interface == "mcp" else status == 422))
+
+
+def _t138_expected(chain, reference, market, simulator):
+    def side(value):
+        relation, identity = value if value else ("unknown", None)
+        return {"relation": relation, "pool_id": identity}
+    return {"chain": chain, "pool_id": reference, "assessment_market": side(market), "simulator": side(simulator)}
+
+
+def test_t138_final_market_and_adopted_simulator_are_independent_comparisons():
+    address, a, b, cases = _t092_market_cases()
+    for index, ref, expected_market, expected_sim in (
+            (0, "0x" + "cd" * 20, ("different", a), ("different", a)),
+            (1, a, ("same", a), ("different", b)),
+            (2, a, ("same", a), None),
+            (3, b, ("different", a), ("same", b)),
+            (4, b, ("different", a), None),
+            (5, b, ("same", b), ("same", b))):
+        name, routes, relation, *_ = cases[index]
+        for interface in ("http", "mcp"):
+            for verbose in (False, True):
+                args = {"address": address, "chain_hint": "eth", "require_requested_network": True, "verbose": verbose}
+                with patch.object(risk, "_now_iso", lambda: "2026-12-12T00:00:00Z"):
+                    before = _t092_public_market(interface, "assess_token_risk", args, routes)
+                    after = _t092_public_market(interface, "assess_token_risk", dict(args, reference_pool_id=ref), routes)
+                tag = "T138 %s %s verbose=%s " % (name, interface, verbose)
+                evidence = after[0]["evidence"]
+                check(tag + "compares each identity to the reference",
+                      evidence.pop("reference_pool", None) == _t138_expected("ethereum", ref, expected_market, expected_sim))
+                check(tag + "preserves complete output, requests and cache writes",
+                      after == before and "reference_pool" not in before[0]["evidence"]
+                      and evidence["pool_link"] == relation and ("pool_link_details" in evidence) is verbose)
+                if name == "retry rejected":
+                    check(tag + "matching identity does not establish a completed sale",
+                          after[0]["risk_level"] == "unknown" and bool(evidence["data_gaps"])
+                          and "completed simulation" not in after[0]["recommendation"].lower())
+
+
+def test_t138_market_only_gaps_and_simulator_identity_controls():
+    import test_risk as fixtures
+    pool, ref, full = "0x" + "ab" * 20, "0x" + "Ab" * 20, "0x" + "ab" * 32
+    matched = ("same", pool)
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress=pool)
+    sim = fixtures._t092_report(pool)
+    sol = _load("ds_bonk.json")["pairs"][0]
+    sol["pairAddress"] = "A" * 43
+    cases = [
+        ("case", "eth", pair, sim, ref, matched, matched),
+        ("Base", "base", dict(pair, chainId="base"), dict(sim, chain={"id": 8453}), ref, matched, matched),
+        ("BSC", "bnb", dict(pair, chainId="bsc"), dict(sim, chain={"id": 56}), ref, matched, matched),
+        ("unpriced", "eth", dict(pair, liquidity={}), sim, ref, None, matched),
+        ("missing pool", "eth", dict(pair, pairAddress=None), sim, ref, None, matched),
+        ("opaque", "eth", dict(pair, pairAddress=pool + "-" + ref + "-" + pool), sim, ref, None, matched),
+        ("display prefix", "eth", dict(pair, pairAddress=full), sim, full[:-1] + "c", ("different", full), None),
+        ("full", "eth", dict(pair, pairAddress=full), sim, full, ("same", full), None),
+        ("unsupported", "arb", dict(pair, chainId="arbitrum"), sim, ref, matched, None),
+        ("Solana exact", "solana", sol, None, "A" * 43, ("same", "A" * 43), None),
+        ("Solana case", "solana", sol, None, "A" * 42 + "a", ("different", "A" * 43), None),
+    ]
+    for name, report in (("wrong token", dict(sim, token={"address": pool})),
+                         ("wrong chain", dict(sim, chain={"id": 56})),
+                         ("conflicting chains", dict(sim, pair={"chainId": 56})),
+                         ("missing chain", dict(sim, chain={})), ("missing simulator", None),
+                         ("malformed", dict(sim, pairAddress=pool + "\n")),
+                         ("conflict", dict(sim, pair={"address": "0x" + "cd" * 20})),
+                         ("bad metadata", dict(sim, simulationResult=[]))):
+        cases.append((name, "eth", pair, report, ref, matched, None))
+    for name, hint, row, hp, reference, market, venue in cases:
+        for verbose in (False, True):
+            args = {"address": row["baseToken"]["address"], "chain": hint,
+                    "require_requested_network": True, "verbose": verbose}
+            for interface in ("get", "post"):
+                if interface == "get":
+                    args["require_requested_network"] = "yes" if verbose else "1"
+                else:
+                    args["require_requested_network"] = True
+                baseline = _t138_request(interface, args, pairs=[row], simulation=hp)
+                actual = _t138_request(interface, dict(args, reference_pool_id=reference), pairs=[row], simulation=hp)
+                compared = actual[1].get("evidence", {}).pop("reference_pool", None)
+                tag = "T138 %s %s verbose=%s " % (name, interface, verbose)
+                check(tag + "reports only confirmed identities",
+                      actual[0] == 200 and compared == _t138_expected(row["chainId"], reference, market, venue))
+                check(tag + "no ranking, scoring, gap or read changes", baseline == actual and bool(actual[2]))
+
+
+def test_t138_assessment_never_silently_accepts_a_pool_selector():
+    import test_risk as fixtures
+    market, reference = "0x" + "ab" * 20, "0x" + "cd" * 20
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress=market)
+    sim = fixtures._t092_report(market)
+    args = {"address": pair["baseToken"]["address"], "chain_hint": "eth", "require_requested_network": True}
+    strict = dict(args, reference_pool_id=reference)
+    actual = ("different", market)
+    for interface in ("get", "post", "mcp"):
+        def run(options, **kwargs):
+            return _t138_request(interface, options, pairs=[pair], simulation=sim, **kwargs)
+
+        baseline = run(args)
+        response = run(dict(strict, client_tag="example"))
+        comparison = response[1].get("evidence", {}).pop("reference_pool", None)
+        check("T138 " + interface + " both venues agree elsewhere and unrelated metadata still works",
+              response == baseline and response[0] == 200 and response[1]["evidence"]["pool_link"] == "same"
+              and comparison == _t138_expected("ethereum", reference, actual, actual))
+
+        mistakes = [({"address": args["address"], key: value}, {}) for key, value in (
+            ("pool_id", reference), ("market_id", reference), ("market_dex", "uniswap"),
+            ("market_source", "dexscreener"), ("pairAddress", reference), ("pool", ""),
+            ("market_ref", {"pool_id": reference}), ("referencePoolId", reference),
+            ("target_pool_id", reference), ("pair_id", reference), ("pool_address", reference))]
+        mistakes += [(dict(strict, pool_id=market), {}), (dict(strict, market_ref=None), {})]
+        if interface == "post":
+            mistakes += [(args, {"post_query": {key: reference}}) for key in ("pool_id", "reference_pool_id")]
+        for index, (options, kwargs) in enumerate(mistakes):
+            status, error, calls = run(options, **kwargs)
+            refused = (status == 200 and error.get("isError") is True and "structuredContent" not in error
+                       if interface == "mcp" else status == 400 and error.get("error") == "invalid_request")
+            check("T138 %s selector %d fails before reads with a safe correction" % (interface, index),
+                  refused and not calls and "reference_pool_id" in str(error)
+                  and "risk_level" not in str(error) and "0x" not in str(error))
+
+
+def test_t138_schema_exposes_the_optional_reference_comparison():
+    tools = call({"jsonrpc": "2.0", "id": 138, "method": "tools/list"})["result"]["tools"]
+    tool = next(t for t in tools if t["name"] == "assess_token_risk")
+    field = tool["inputSchema"]["properties"].get("reference_pool_id", {})
+    check("T138 strict reference is a bounded optional string",
+          field.get("type") == "string" and field.get("maxLength") == 66
+          and "require_requested_network" in field.get("description", "")
+          and "reference_pool_id" not in tool["inputSchema"]["required"])
+    evidence = tool["outputSchema"]["properties"]["evidence"]
+    comparison = evidence["properties"].get("reference_pool", {})
+    fields = comparison.get("properties", {})
+    check("T138 comparison declares both identities and the caller's reference",
+          set(comparison.get("required", [])) == {"chain", "pool_id", "assessment_market", "simulator"}
+          and fields.get("chain", {}).get("type") == fields.get("pool_id", {}).get("type") == "string"
+          and "reference_pool" not in evidence.get("required", []))
+    for name in ("assessment_market", "simulator"):
+        side = fields.get(name, {})
+        props = side.get("properties", {})
+        check("T138 " + name + " exposes unknown with a nullable ID",
+              set(side.get("required", [])) == {"relation", "pool_id"}
+              and props.get("relation", {}).get("enum") == ["same", "different", "unknown"]
+              and set(props.get("pool_id", {}).get("type", [])) == {"string", "null"})
+
+
 def test_batch_discovery_mcp_filter_contract():
     calls = []
     ordinary = {"status": "partial", "scanned": 12, "count": 1, "pools": [{"pool_id": "example"}]}
