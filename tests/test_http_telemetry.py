@@ -2106,13 +2106,13 @@ def test_t086_sell_evidence_at_both_entry_points():
         "malformed result container": dict(clean, simulationResult=[0]),
     }
     market = dict(market, traders={"h24": {"sellers": 500}})
-    async def call(surface, initial, retry, fallback=False):
+    async def call(surface, initial, retry, fallback=False, *, verbose=True):
         routes = {ds: ("market", 200, {"pairs": [] if fallback else [market]}),
                   gt: ("fallback", 200, _evidence_fixture("gt_weth_anchor_pools.json")),
                   search: ("ticker", 200, {"pairs": []}),
                   sell: ("sell", 200, initial), retry_url: ("retry", 200, retry),
                   sell + "&pair=0x7380e4a66f89e9fd4db32e6c6e9934130123ae66": ("retry", 200, retry)}
-        return await _evidence_endpoint(surface, "assess_token_risk", address, "ethereum", routes)
+        return await _evidence_endpoint(surface, "assess_token_risk", address, "ethereum", routes, verbose=verbose)
 
     async def run():
         for surface in ("MCP", "REST"):
@@ -2133,6 +2133,44 @@ def test_t086_sell_evidence_at_both_entry_points():
             check("T086 %s wrong retry venue cannot replace failure" % surface,
                   result.get("risk_level") == "unknown" and calls[-1] == "retry"
                   and any("BUY_FAILED" in g["reason"] for g in result.get("evidence", {}).get("data_gaps", [])))
+            recheck = dict(malformed["siphoned holders"], summary={"risk": "honeypot", "riskLevel": 100},
+                           simulationError="SELL_FAILED")
+            for verbose in (False, True):
+                base, base_calls, _ = await call(surface, failed, wrong_pool, verbose=verbose)
+                resumed, calls, status = await call(surface, failed, recheck, verbose=verbose)
+                ev = resumed["evidence"]
+                note = [g["reason"] for g in ev["data_gaps"] if "on the requested-pool recheck" in g["reason"]]
+                check("T086 %s verified recheck keeps all contradictions as unadopted evidence" % surface,
+                      status == 200 and len(note) == 1 and note[0].startswith("sell evidence conflict: ")
+                      and all(part in note[0] for part in ("reported error", "upstream risk summary",
+                                                          "holder sell evidence", "not adopted"))
+                      and ev.get("sell_evidence_conflict") is True and resumed.get("next_action") == "abstain")
+                check("T086 %s conflict on recheck retains the first failure, signals, score and reads" % surface,
+                      resumed["signals"] == base["signals"] and calls == base_calls
+                      and all(resumed[key] == base[key] for key in ("risk_level", "risk_score", "confidence"))
+                      and ev["honeypot"] == base["evidence"]["honeypot"]
+                      and ev["honeypot"]["simulation_error"] == "BUY_FAILED"
+                      and base["evidence"]["data_gaps"] == [
+                          gap for gap in ev["data_gaps"] if "on the requested-pool recheck" not in gap["reason"]]
+                      and (not verbose or ev["pool_link_details"]["retry"]["accepted"] is False))
+            for label, invalid in (
+                ("wrong token", dict(recheck, token={"address": "0x" + "a" * 40})),
+                ("missing token", dict(recheck, token={})),
+                ("wrong chain", dict(recheck, chain={"id": 56})),
+                ("missing chain", dict(recheck, chain={}, pair={"pair": {"address": pool}})),
+                ("wrong pool", dict(recheck, pairAddress="0x" + "c" * 40)),
+                ("missing pool", {k: v for k, v in dict(recheck, pair={"chainId": 1}).items()
+                                  if k != "pairAddress"}),
+                ("wrong second side", dict(recheck, pair={"chainId": 1, "pair": {
+                    "address": pool, "token0": address, "token1": "0x" + "a" * 40}})),
+                ("unreadable simulation", dict(recheck, simulationResult={"buyTax": 0})),
+            ):
+                rejected, calls, _ = await call(surface, failed, invalid, verbose=False)
+                ev = rejected["evidence"]
+                check("T086 %s %s cannot attribute a recheck conflict" % (surface, label),
+                      ev.get("sell_evidence_conflict") is None and calls.count("retry") == 1
+                      and any("BUY_FAILED" in g["reason"] for g in ev["data_gaps"])
+                      and not any("on the requested-pool recheck" in g["reason"] for g in ev["data_gaps"]))
             result, calls, _ = await call(surface, failed, clean)
             check("T086 %s matching retry supplies observed sell" % surface,
                   result.get("risk_level") == "low" and calls[-1] == "retry")
