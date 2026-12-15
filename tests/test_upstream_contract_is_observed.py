@@ -579,6 +579,42 @@ def test_default_generated_monitor_keeps_common_observed_and_structural_rules():
           not receipt["network"] and receipt["protected"])
 
 
+def test_simulator_pool_and_token_claims_reach_the_generated_monitor():
+    """A dynamic dictionary key used to hide both sides underneath a visible container."""
+    import test_upstream_contract as contract
+
+    source = "honeypot.is"
+    claims = {"token.address", "chain.id", "pairAddress", "pair.chainId", "pair.address",
+              "pair.pair", "pair.pair.address", "pair.pair.token0", "pair.pair.token1", "withToken.address"}
+    fields = contract.upstream_fields.build()
+    actual = set(fields.table()[source])
+    with open(contract.BASELINE, encoding="utf-8") as f:
+        recorded = set(json.load(f)["sources"][source]["paths"])
+    check("T161 simulator identity reads are visible at the field analysis fixed point",
+          not getattr(fields, "incomplete", False) and claims <= actual, str(sorted(claims - actual)))
+    check("T161 each simulator identity read is included in the measured baseline",
+          claims <= recorded, str(sorted(claims - recorded)))
+
+    def measurement(pair):
+        samples = [{"pair": {"pair": pair}} for _ in range(contract.MIN_FOR_SHARE)]
+        paths = actual & {"pair.pair", "pair.pair.token0", "pair.pair.token1"}
+        return {source: {"asked": len(samples), "probes": len(samples),
+                         "paths": contract.collect(samples, paths)}}
+
+    good = measurement({"token0": "first", "token1": "second"})
+    bad = measurement({"renamed": "first", "token1": ["second"]})
+    control = _freeze_scenario(good, good, monitor=True)
+    broken = _freeze_scenario(good, bad, monitor=True)
+    names = [name for name, _ in broken["failures"]]
+    check("T161 an unchanged pair passes and a renamed or retyped side is detected",
+          control["results"] == [0] and broken["results"] == [1]
+          and "honeypot.is: pair.pair.token0 still present in every probe" in names
+          and "honeypot.is: pair.pair.token1 sends no new JSON type" in names)
+    check("T161 simulator monitor checks are offline and leave the baseline intact",
+          all(not run["network"] and run["protected"] and run["before"] == run["after"]
+              for run in (control, broken)))
+
+
 def _refusal_diagnostic_scenario():
     """The real monitor, fixed probes and status writer over deterministic transport."""
     import copy
@@ -966,7 +1002,8 @@ def test_freeze_acceptance_uses_the_existing_offline_registration():
     check("the observed guard remains registered exactly once",
           workflow.count("run: python tests/test_upstream_contract_is_observed.py") == 1)
     check("the discovered runner sees every new freeze case",
-          sum(name.startswith("test_") for name in globals()) == 18
+          sum(name.startswith("test_") for name in globals()) == 19
+          and callable(globals().get("test_simulator_pool_and_token_claims_reach_the_generated_monitor"))
           and callable(globals().get("test_daily_monitor_keeps_independent_observations_on_timeout"))
           and callable(globals().get(
               "test_upstream_refusal_diagnostics_survive_the_real_monitor_and_status_handoff"))
