@@ -5419,6 +5419,37 @@ def test_token_2022_shapes_this_upstream_actually_sends():
 
 
 # Keep the test name cited by the original E24, E27, E31 and E33 decisions.
+def test_sell_evidence_conflicts_require_a_valid_assessed_simulation():
+    address = "0x" + "11" * 20
+    pool = "0x" + "22" * 20
+    holder_conflict = {"holders": 100, "failed": 0, "siphoned": 1}
+    hp = {"token": {"address": address}, "chain": {"id": 1}, "pairAddress": pool,
+          "simulationSuccess": True, "simulationResult": {"buyTax": 0, "sellTax": 0},
+          "honeypotResult": {"isHoneypot": False}, "holderAnalysis": holder_conflict,
+          "summary": {"risk": "honeypot", "riskLevel": 100}}
+    for label, updates, expected in (
+        ("another token", {"token": {"address": "0x" + "33" * 20}}, "response identifies another token or chain"),
+        ("another chain", {"chain": {"id": 56}}, "response identifies another token or chain"),
+        ("another pool", {"pairAddress": "0x" + "44" * 20}, "response identifies another pool"),
+        ("missing sell tax", {"simulationResult": {"buyTax": 0}}, "missing simulation evidence"),
+        ("missing verdict", {"honeypotResult": {}}, "missing simulation evidence"),
+        ("unreadable summary level", {"summary": {"risk": "low", "riskLevel": None},
+                                     "holderAnalysis": {"holders": 100, "failed": 0}},
+         "unreadable upstream risk level"),
+    ):
+        issue = risk._sell_evidence_issue(dict(hp, **updates), address, "ethereum", pool)
+        check(label + " does not inherit a conflict from unusable evidence", issue == expected, str(issue))
+    incomplete = dict(hp, holderAnalysis={})
+    gaps, signals = [], []
+    risk._sell_evidence_gap(signals, gaps, risk._sell_evidence_issue(incomplete, address, "ethereum", pool))
+    check("missing holder fields stay distinct from a confirmed summary contradiction",
+          len(signals) == len(gaps) == 1
+          and gaps[0]["reason"].startswith("sell evidence conflict: ")
+          and "missing holder sell evidence" in gaps[0]["reason"]
+          and "simulation conflicts with the upstream risk summary" in gaps[0]["reason"]
+          and "simulation conflicts with holder sell evidence" not in gaps[0]["reason"])
+
+
 def test_every_data_gap_declares_which_of_three_things_it_is():
     """A gap declares its cause, including contradictory sell evidence.
 

@@ -2023,6 +2023,49 @@ def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
                       action == {"action": "abstain", "reason": "coverage_requires_abstention",
                                  "retry_after_seconds": None})
 
+
+        sell_url = next(url for url, (label, _, _) in routes.items() if label == "sell")
+        holder = "simulation conflicts with holder sell evidence"
+        summary = "simulation conflicts with the upstream risk summary"
+        error = "simulation success conflicts with a reported error"
+        cases = (
+            ("summary and holders", dict(simulator, summary={"risk": "honeypot", "riskLevel": 100}),
+             (summary, holder)),
+            ("error and holders", dict(simulator, simulationError="SELL_FAILED"), (error, holder)),
+            ("all three", dict(simulator, simulationError="SELL_FAILED",
+                               summary={"risk": "honeypot", "riskLevel": 100}), (error, summary, holder)),
+            ("summary only", {key: value for key, value in
+                              dict(simulator, summary={"risk": "honeypot", "riskLevel": 100}).items()
+                              if key != "holderAnalysis"}, (summary,)),
+            ("error only", {key: value for key, value in
+                            dict(simulator, simulationError="SELL_FAILED").items()
+                            if key != "holderAnalysis"}, (error,)),
+        )
+        reference, baseline_calls, _ = await _evidence_endpoint(
+            "MCP", "assess_token_risk", address, "ethereum", routes)
+        reference_signals = [(s["name"], s["severity"], s["category"]) for s in reference["signals"]]
+        for surface in ("REST", "POST", "MCP"):
+            for label, candidate, issues in cases:
+                custom = dict(routes, **{sell_url: ("sell", 200, candidate)})
+                result, calls, status = await _evidence_endpoint(
+                    surface, "assess_token_risk", address, "ethereum", custom)
+                gaps = result["evidence"].get("data_gaps", [])
+                reasons = [g["reason"] for g in gaps if g["dimension"] == "sellability"]
+                warnings = [s for s in result["signals"] if s["name"] == "Sellability unverified"]
+                tag = "%s %s" % (surface, label)
+                check(tag + " retains each contradiction in one conflict gap and one warn",
+                      len(reasons) == len(warnings) == 1 and reasons[0].startswith("sell evidence conflict: ")
+                      and all(issue in reasons[0] and issue in warnings[0]["message"] for issue in issues))
+                check(tag + " preserves verdict, score, signal strengths and ordered requests",
+                      status == 200 and result["risk_level"] == reference["risk_level"] == "unknown"
+                      and result["risk_score"] == reference["risk_score"] and calls == baseline_calls
+                      and [(s["name"], s["severity"], s["category"]) for s in result["signals"]] == reference_signals)
+                check(tag + " uses legacy abstention and retains the original simulator error",
+                      result.get("unknown_kind") == "coverage" and result.get("next_action") == "abstain"
+                      and result["evidence"].get("sell_evidence_conflict") is True
+                      and "retry_after_seconds" not in result
+                      and result["evidence"]["honeypot"]["simulation_error"] == candidate.get("simulationError"))
+
     asyncio.run(run())
 
 
