@@ -1476,6 +1476,10 @@ def test_the_escalation_must_know_where_it_looked():
     check("a known chain with no trace anywhere is still the finding", escalated(told),
           "%s -- %s" % (told["risk_level"], [x["name"] for x in told["signals"]]))
     check("and it is high", told["risk_level"] == "high", told["risk_level"])
+    check("no-trace details limit the 404 to the source and current lookup",
+          any(s["category"] == "no_liquidity" and "Honeypot.is" in s["message"]
+              and "this lookup" in s["message"] and "Every legitimate token" not in s["message"]
+              for s in told["signals"]))
 
     # -- 3. A hint we do not recognise tells us nothing. ---------------------
     #
@@ -2523,6 +2527,9 @@ def test_market_activity_informs_but_does_not_verify_your_exit():
           .get("verifies_your_exit") is False,
           str((r.get("evidence") or {}).get("sellability_from_chain")))
 
+    check("active sells do not expand a missing record beyond this simulator lookup",
+          any("Honeypot.is" in s["message"] and "this lookup" in s["message"] for s in sell))
+
     # A quiet pool earns no such note -- there is nothing to report.
     quiet = json.loads(json.dumps(busy))
     quiet["pairs"][0]["txns"]["h24"] = {"buys": 3, "sells": 1}
@@ -3294,6 +3301,7 @@ def test_an_unknown_says_whether_to_retry_or_to_abstain():
     check("  the sentence says both halves, and neither claims no source can see it",
           "upstream" in r["recommendation"].lower()
           and "no record" in r["recommendation"]
+          and "Honeypot.is" in r["recommendation"] and "this lookup" in r["recommendation"]
           and "No source can see" not in r["recommendation"], r["recommendation"])
     check("  and it promises no rating: the retry can change any of it",
           "can change any of it" in r["recommendation"]
