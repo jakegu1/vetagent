@@ -404,7 +404,7 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
             "sell_evidence_conflict": {"type": "boolean", "const": True,
-                                       "description": "Holder sell evidence conflicts with the simulation and needs manual review."},
+                                       "description": "Independent fields in the sell-simulation response disagree and need manual review."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
             "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {

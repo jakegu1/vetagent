@@ -536,7 +536,7 @@ An infrastructure/mixed unknown advises retry only when `next_action` is exactly
 the delay is an exact non-boolean integer from 1 through 2147483647. The existing `coverage`
 kind covers any unknown without a temporary failure and calls for abstention. When
 `evidence.sell_evidence_conflict` is true, keep automated actions paused and review the
-simulation and holder sell evidence manually. A mixed response advises a retry only for
+conflicting simulation evidence manually. A mixed response advises a retry only for
 the separate temporary failure. Missing kind or invalid retry guidance also leads to
 abstention, regardless of score.
 Only retry advice carries a delay; all other results carry null. No sleep or retry is executed.

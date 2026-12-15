@@ -3197,6 +3197,8 @@ def _declared_pool_sides(venue):
     return sides
 
 
+_SELL_ERROR_CONFLICT = "simulation success conflicts with a reported error"
+_SELL_SUMMARY_CONFLICT = "simulation conflicts with the upstream risk summary"
 _HOLDER_SELL_CONFLICT = "simulation conflicts with holder sell evidence"
 
 
@@ -3251,28 +3253,34 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
             or any(_market_number(sim.get(key)) is None for key in ("buyTax", "sellTax"))
             or (sim.get("transferTax") is not None and _market_number(sim["transferTax"]) is None)):
         return "missing simulation evidence"
+    issues = []
     if hp.get("simulationError"):
-        return "simulation success conflicts with a reported error"
+        issues.append(_SELL_ERROR_CONFLICT)
     holder = _holder_analysis(hp)
-    if "holderAnalysis" in hp and holder is None:
-        return "missing holder sell evidence"
-    if is_honeypot is True:
-        return None
-    risk = summary.get("risk", "").lower()
-    level = _market_number(summary.get("riskLevel"))
-    if (risk == "honeypot" or level == 100 or ("riskLevel" in summary and level is None)
-            or (level is not None and (risk == "low" and not 1 <= level <= 19
-                                      or risk == "very_low" and level != 0))):
-        return "simulation conflicts with the upstream risk summary"
-    if (any("siphon" in flag["flag"].lower() for flag in (flags or ()))
-            or holder and (holder["siphoned"] or 0 < holder["holders"] == holder["failed"]
-                           or _holder_share_band(holder, (), True, sim) == "fatal")):
-        return _HOLDER_SELL_CONFLICT
-    return None
+    holder_unreadable = "holderAnalysis" in hp and holder is None
+    if holder_unreadable:
+        issues.append("missing holder sell evidence")
+    if is_honeypot is False:
+        risk = summary.get("risk", "").lower()
+        level = _market_number(summary.get("riskLevel"))
+        if (risk == "honeypot" or level == 100
+                or level is not None and (risk == "low" and not 1 <= level <= 19
+                                          or risk == "very_low" and level != 0)):
+            issues.append(_SELL_SUMMARY_CONFLICT)
+        if "riskLevel" in summary and level is None:
+            issues.append("unreadable upstream risk level")
+        if not holder_unreadable and (
+                any("siphon" in flag["flag"].lower() for flag in (flags or ()))
+                or holder and (holder["siphoned"] or 0 < holder["holders"] == holder["failed"]
+                               or _holder_share_band(holder, (), True, sim) == "fatal")):
+            issues.append(_HOLDER_SELL_CONFLICT)
+    return "; ".join(issues) or None
 
 
 def _sell_evidence_gap(signals, data_gaps, issue):
-    kind = _EVIDENCE_CONFLICT if issue == _HOLDER_SELL_CONFLICT else _UPSTREAM_FAILED
+    # Keep one scored warning for the response, even when several fields disagree.
+    conflicts = (_SELL_ERROR_CONFLICT, _SELL_SUMMARY_CONFLICT, _HOLDER_SELL_CONFLICT)
+    kind = _EVIDENCE_CONFLICT if any(part in conflicts for part in issue.split("; ")) else _UPSTREAM_FAILED
     data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                       "reason": _gap(kind, issue)})
     signals.append(_sig("warn", "Sellability unverified",

@@ -102,7 +102,7 @@ _SCRIPT = r"""  var COLORS = {low: 'var(--ok)', medium: 'var(--warn)', high: 'va
     var label = checkName(gap.dimension);
     var sentence = label + ' is unverified.';
     if (/^sell evidence conflict\b/i.test(reason)) {
-      sentence = 'The simulation and holder sell evidence conflict.';
+      sentence = 'The sell-simulation response contains conflicting evidence.';
     } else if (/^upstream request failed\b/i.test(reason)) {
       sentence = label + ' could not be completed because its provider request failed.';
     } else if (gap.dimension === 'sellability') {
