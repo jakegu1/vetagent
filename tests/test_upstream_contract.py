@@ -341,6 +341,8 @@ def fetch(source, url, record=True, *, probe):
     for attempt in (0, 1, 2):
         if attempt:
             time.sleep(20.0 if code == "429" else 3.0)
+        if "--status-json" in sys.argv:
+            print("Probing %s/%s attempt %d" % (source, probe, attempt + 1), flush=True)
         try:
             r = subprocess.run(
                 ["curl", "-s", "-m", TIMEOUT, "-A", UA, "-w", "\n%{http_code}", url],
@@ -1056,7 +1058,7 @@ def write_baseline():
     return 0
 
 
-def write_status(path, failures, unobserved, collapses=()):
+def write_status(path, failures, unobserved, collapses=(), *, prior=None):
     """The one line the daily job commits, so persistent blindness cannot hide.
 
     Removing `continue-on-error` fixes the loud half: a contract change now fails the
@@ -1086,9 +1088,10 @@ def write_status(path, failures, unobserved, collapses=()):
     # week", and that question is the whole residual. Kept in the artifact rather than
     # derived from git log, so the guard reading it stays offline and deterministic.
     history = []
-    if os.path.exists(path):
+    prior = prior or path
+    if os.path.exists(prior):
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(prior, encoding="utf-8") as f:
                 history = (json.load(f) or {}).get("history") or []
         except (OSError, ValueError):
             history = []
@@ -1142,7 +1145,8 @@ def main():
 
     for i, arg in enumerate(sys.argv):
         if arg == "--status-json" and i + 1 < len(sys.argv):
-            write_status(sys.argv[i + 1], _FAILURES, _UNOBSERVED, _COLLAPSES)
+            prior = sys.argv[sys.argv.index("--prior-status") + 1] if "--prior-status" in sys.argv else None
+            write_status(sys.argv[i + 1], _FAILURES, _UNOBSERVED, _COLLAPSES, prior=prior)
 
     _print_probe_diagnostics()
 

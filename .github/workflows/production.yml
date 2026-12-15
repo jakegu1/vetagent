@@ -56,20 +56,37 @@ jobs:
       # DECISIONS E30. test.yml already fails the build on a contract change; what it
       # cannot see is an upstream that stops answering for a week, because the contract
       # test then asserts nothing and prints "all passed". This records what the run
-      # managed to observe. `|| true`: a contract failure is test.yml's to report, and
-      # losing the record would remove the only evidence of how long this has been going
-      # on -- which is the single thing the record is for.
+      # managed to observe. Reserve time for both pushes and snapshot health. A complete
+      # red report still belongs in history (test.yml enforces it). A timeout or crash
+      # fails this job without replacing the last complete report or losing other data.
       - name: Record what the upstream contract monitor could observe
+        id: contract
         env:
           PYTHONIOENCODING: utf-8
         run: |
-          python tests/test_upstream_contract.py \
-            --status-json bench/production/upstream_contract.json || true
+          status=bench/production/upstream_contract.json
+          report=$(mktemp)
+          rc=0
+          timeout --kill-after=15s 10m python -u tests/test_upstream_contract.py \
+            --status-json "$report" --prior-status "$status" || rc=$?
+          if [[ $rc -le 1 && -s "$report" ]] && python -c '
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              status = json.load(f)["status"]
+          sys.exit(status not in (("red",) if sys.argv[2] == "1" else ("green", "blind", "collapsed")))
+          ' "$report" "$rc"; then
+            mv "$report" "$status"
+          else
+            echo "::error::Upstream observation unavailable (exit $rc). No new contract record."
+            exit 1
+          fi
 
       # The observations alone. The pages that quote them are regenerated after this, in a
       # commit of their own (the step below), so a conflict on a page a human also
       # regenerates can never cost the day's record.
       - name: Commit
+        id: observations
+        if: ${{ !cancelled() && steps.contract.outcome != 'skipped' }}
         run: |
           git config user.name "vetagent-production[bot]"
           git config user.email "noreply@vetagent.dev"
@@ -96,6 +113,7 @@ jobs:
       # Both halves are fixed at the seam: one shared list, derived and checked by
       # tests/test_bot_commits_stay_green.py, and test.yml runs after this workflow.
       - name: Regenerate the pages that quote it
+        if: ${{ !cancelled() && steps.observations.outcome == 'success' }}
         env:
           PYTHONIOENCODING: utf-8
         run: bash .github/scripts/regenerate-derived.sh "Production probe $(date -u +%F)"
