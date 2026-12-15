@@ -1594,6 +1594,12 @@ async def _evidence_endpoint(surface, tool, address, chain, routes, *, verbose=T
 
     if surface == "MCP":
         request = MCPRequest("https://offline.invalid/mcp", method="POST")
+    elif surface == "POST":
+        class PostRequest(FakeRequest):
+            async def text(self):
+                return json.dumps({"address": address, "chain_hint": chain, "verbose": verbose,
+                                   **(extra or {})})
+        request = PostRequest("https://offline.invalid/assess", method="POST")
     else:
         from urllib.parse import urlencode
         path = "assess" if tool == "assess_token_risk" else "liquidity"
@@ -1963,6 +1969,48 @@ def test_t114_simulator_outage_is_a_visible_gap_without_risk_corroboration():
 
     with patch.object(risk.asyncio, "sleep", no_wait):
         asyncio.run(run())
+
+
+def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
+    from test_mcp import _a2_module, _a2_envelope
+
+    address = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    pool = "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"
+    market = next(p for p in _evidence_fixture("ds_weth.json")["pairs"]
+                  if p["pairAddress"].lower() == pool)
+    market = dict(market, traders={"h24": {"sellers": 500}})
+    simulator = {"token": {"address": address}, "chain": {"id": 1}, "pairAddress": pool,
+                 "simulationSuccess": True, "honeypotResult": {"isHoneypot": False},
+                 "simulationResult": {"buyTax": 0, "sellTax": 0, "transferTax": 0},
+                 "summary": {"risk": "low", "riskLevel": 1},
+                 "holderAnalysis": {"holders": 100, "failed": 0, "siphoned": 1}}
+    routes = {"https://api.dexscreener.com/latest/dex/tokens/" + address: ("market", 200, {"pairs": [market]}),
+              "https://api.dexscreener.com/latest/dex/search?q=WETH": ("ticker", 200, {"pairs": []}),
+              "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=1": ("sell", 200, simulator)}
+    policy = _a2_module()
+
+    async def run():
+        for surface in ("REST", "POST", "MCP"):
+            for verbose in (False, True):
+                result, calls, status = await _evidence_endpoint(
+                    surface, "assess_token_risk", address, "ethereum", routes, verbose=verbose)
+                check("holder conflict remains an unknown with its original warning and one simulator call",
+                      status == 200 and result.get("risk_level") == "unknown" and calls.count("sell") == 1
+                      and any(s["name"] == "Sellability unverified" and
+                              "holder sell evidence" in s["message"] for s in result.get("signals", [])))
+                check("holder conflict calls for manual review with no retry delay",
+                      result.get("unknown_kind") == "evidence_conflict" and result.get("next_action") == "abstain"
+                      and "retry_after_seconds" not in result and "manual review" in result["recommendation"]
+                      and "retry in about a minute" not in result["recommendation"])
+                gaps = result["evidence"]["data_gaps"]
+                check("holder conflict reason remains identifiable without recording raw data",
+                      any(g["reason"] == "sell evidence conflict: simulation conflicts with holder sell evidence"
+                          for g in gaps) and entry._why_unknown(result) == "evidence_conflict|sellability:evidence conflict")
+                action = (policy.route_mcp(_a2_envelope(result)) if surface == "MCP"
+                          else policy.route_http(result))
+                check("existing client policy abstains when it receives the new reason", action["action"] == "abstain")
+
+    asyncio.run(run())
 
 
 def test_t086_sell_evidence_at_both_entry_points():
