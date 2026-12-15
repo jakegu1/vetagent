@@ -5632,14 +5632,16 @@ def test_every_data_gap_declares_its_kind():
         # The rule the /unknown page publishes: retry exactly when an upstream of ours
         # failed; `infrastructure` when that is all there is, `mixed` when it is not.
         want = ("infrastructure" if kinds == {risk._UPSTREAM_FAILED} else
-                "mixed" if failed or conflict_prefix in kinds and len(kinds) > 1 else
-                "evidence_conflict" if conflict_prefix in kinds else "coverage",
+                "mixed" if failed else "coverage",
                 "retry" if failed else "abstain",
                 risk._RETRY_AFTER_SECONDS if failed else "absent")
         got = (g.get("unknown_kind"), g.get("next_action"),
                g.get("retry_after_seconds", "absent"))
         if got != want:
             broken["rule"].append("%s: %s, want %s" % (label, got, want))
+        marker = g.get("evidence", {}).get("sell_evidence_conflict")
+        if marker is not (True if "holder conflict" in combo else None):
+            broken["rule"].append("%s: wrong optional sell evidence conflict marker" % label)
 
         # The sentence promises what the triple says, and nothing else.
         # ("do not retry into a trade" contains "retry in", so the invitation is matched
@@ -5750,7 +5752,7 @@ def test_every_data_gap_declares_its_kind():
     desc = [t for t in mcp_server_tools() if t["name"] == "assess_token_risk"][0]["description"]
     named = set()
     for clause in re.split(r"[;.]\s+", desc):
-        kinds = set(re.findall(r"'(infrastructure|coverage|mixed|evidence_conflict)'", clause))
+        kinds = set(re.findall(r"'(infrastructure|coverage|mixed)'", clause))
         acts = set(re.findall(r"'(retry|abstain)'", clause))
         named |= kinds
         for kind in kinds & set(runs):

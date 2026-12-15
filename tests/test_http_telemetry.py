@@ -1988,6 +1988,16 @@ def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
               "https://api.dexscreener.com/latest/dex/search?q=WETH": ("ticker", 200, {"pairs": []}),
               "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=1": ("sell", 200, simulator)}
     policy = _a2_module()
+    published_schema = next(tool["outputSchema"] for tool in mcp_server.TOOLS
+                            if tool["name"] == "assess_token_risk")
+    properties = published_schema["properties"]
+    legacy_kinds = ["infrastructure", "coverage", "mixed"]
+    check("published unknown_kind keeps the closed legacy enum",
+          properties["unknown_kind"]["enum"] == legacy_kinds)
+    evidence_schema = properties["evidence"]
+    check("conflicting sell evidence adds only an optional boolean marker",
+          evidence_schema["properties"].get("sell_evidence_conflict", {}).get("type") == "boolean"
+          and "sell_evidence_conflict" not in evidence_schema.get("required", []))
 
     async def run():
         for surface in ("REST", "POST", "MCP"):
@@ -1999,16 +2009,19 @@ def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
                       and any(s["name"] == "Sellability unverified" and
                               "holder sell evidence" in s["message"] for s in result.get("signals", [])))
                 check("holder conflict calls for manual review with no retry delay",
-                      result.get("unknown_kind") == "evidence_conflict" and result.get("next_action") == "abstain"
+                      result.get("unknown_kind") == "coverage" and result.get("next_action") == "abstain"
+                      and result["evidence"].get("sell_evidence_conflict") is True
                       and "retry_after_seconds" not in result and "manual review" in result["recommendation"]
                       and "retry in about a minute" not in result["recommendation"])
                 gaps = result["evidence"]["data_gaps"]
                 check("holder conflict reason remains identifiable without recording raw data",
                       any(g["reason"] == "sell evidence conflict: simulation conflicts with holder sell evidence"
-                          for g in gaps) and entry._why_unknown(result) == "evidence_conflict|sellability:evidence conflict")
+                          for g in gaps) and entry._why_unknown(result) == "coverage|sellability:evidence conflict")
                 action = (policy.route_mcp(_a2_envelope(result)) if surface == "MCP"
                           else policy.route_http(result))
-                check("existing client policy abstains when it receives the new reason", action["action"] == "abstain")
+                check("existing client reads the legacy coverage action and abstains",
+                      action == {"action": "abstain", "reason": "coverage_requires_abstention",
+                                 "retry_after_seconds": None})
 
     asyncio.run(run())
 
