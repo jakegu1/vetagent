@@ -4875,6 +4875,33 @@ def _reported_simulator_identity(response):
             "invalid_pool": invalid_pool, "invalid_response": structure_invalid or invalid_chain}
 
 
+def _simulator_sides_conflict(response, address, same_pool):
+    """Compare optional token declarations only after the response shape is checked."""
+    if not isinstance(response, dict):
+        return False
+    target = address.lower()
+    venue = response.get("pair", {}).get("pair", {})
+    sides = [_market_address_key(venue[k]) for k in ("token0", "token1") if k in venue]
+    if any(not _EVM_RE.fullmatch(side) for side in sides):
+        return True
+    if len(sides) == 2 and sides[0] == sides[1]:
+        return True
+    counterparts = set(sides) - {target}
+    paired = response.get("withToken", {})
+    if not isinstance(paired, dict):
+        return True
+    if "address" in paired:
+        other = _market_address_key(paired["address"])
+        if not _EVM_RE.fullmatch(other) or other == target:
+            return True
+        counterparts.add(other)
+    if same_pool is not None:
+        tokens = _market_token_sides(same_pool)
+        if target in tokens and all(_EVM_RE.fullmatch(t) for t in tokens):
+            counterparts.update(t for t in tokens if t != target)
+    return len(counterparts) > 1
+
+
 def _pool_correspondence(market, response, address, searched_chain, policy_chain,
                          requested_chain, requested_pool, adopted_response, retry):
     """Compare full identities against the final display market; render only afterwards."""
@@ -4889,12 +4916,15 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
                                          if chain in _SIMULATOR_CHAIN_IDS}
     identity_issue = _sell_evidence_issue(response, address, policy_chain) in (
         "invalid response structure", "response identifies another token or chain", "invalid simulator metadata")
+    same_pool = (market_pool and market_chain and reported["chain"] == market_chain
+                 and reported["pool"] == market_pool.lower())
     reason = None
     if len(contexts) > 1 or len(chain_ids) > 1:
         reason = "chain_conflict"
     elif reported["pool_conflict"]:
         reason = "pool_conflict"
-    elif reported["invalid_response"] or identity_issue:
+    elif (reported["invalid_response"] or identity_issue
+          or _simulator_sides_conflict(response, address, market if same_pool else None)):
         reason = "invalid_response"
     elif market is None:
         reason = "no_market"
@@ -4958,11 +4988,6 @@ def _reported_max_sell(response, address, chain, pool_link, scope_reason):
             or scope_reason not in (None, "missing_pool", "missing_chain")
             or _sim_never_ran(response) or _sell_evidence_issue(response, address, chain)):
         return None
-    paired = response.get("withToken", {})
-    if (not isinstance(paired, dict) or "address" in paired and (
-            not isinstance(paired["address"], str) or not _EVM_RE.fullmatch(paired["address"])
-            or paired["address"].lower() == address.lower())):
-        return None  # tokenWei belongs to the tested token, never the paired asset.
     return {"source": "honeypot.is", "scope": "simulated_transaction", "amount": amount,
             "unit": "token_smallest_unit", "pool_link": pool_link}
 
