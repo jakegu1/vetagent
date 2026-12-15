@@ -5893,6 +5893,8 @@ def _t138_request(interface, args, *, pairs=(), simulation=None, duplicate=False
             return json.dumps(args)
 
     path = "/mcp" if interface == "mcp" else "/assess"
+    if interface == "post_path":
+        path += "/" + args["address"]
     if post_query:
         path += "?" + urlencode(post_query)
     if interface == "get":
@@ -6071,6 +6073,21 @@ def test_t138_assessment_never_silently_accepts_a_pool_selector():
             check("T138 %s selector %d fails before reads with a safe correction" % (interface, index),
                   refused and not calls and "reference_pool_id" in str(error)
                   and "risk_level" not in str(error) and "0x" not in str(error))
+
+
+def test_t138_assessment_path_cannot_ignore_pool_fields_in_post_body():
+    import test_risk as fixtures
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress="0x" + "ab" * 20)
+    args = {"address": pair["baseToken"]["address"]}
+    kwargs = {"pairs": [pair], "simulation": fixtures._t092_report()}
+    baseline = _t138_request("get", args, **kwargs)
+    check("T138 POST to an address path can still omit pool requirements",
+          _t138_request("post_path", dict(args, client_tag="example"), **kwargs) == baseline and bool(baseline[2]))
+    for key in ("pool_id", "market_ref", "reference_pool_id"):
+        status, error, calls = _t138_request("post_path", dict(args, **{key: "0x" + "cd" * 20}), **kwargs)
+        check("T138 POST to an address path cannot ignore a body " + key,
+              status == 400 and not calls and error.get("error") == "invalid_request"
+              and "reference_pool_id" in str(error) and "0x" not in str(error))
 
 
 def test_t138_schema_exposes_the_optional_reference_comparison():
