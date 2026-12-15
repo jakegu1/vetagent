@@ -1025,8 +1025,12 @@ def _finalize(address, signals, evidence, data_gaps):
         else:
             signals.append(_sig(
                 "critical", "Nothing about this token can be verified",
-                "No market data source could price it and its sellability could not be "
-                "simulated. Every legitimate token clears at least one of those.",
+                ("The market sources checked could not verify liquidity. Honeypot.is "
+                 "returned no simulation record for this lookup. Sellability remains unverified."
+                 if any(g.get("source") == "honeypot.is" and "has no record of this token"
+                        in str(g.get("reason", "")) for g in token_side) else
+                 "No market data source could price it and its sellability could not be "
+                 "simulated. Every legitimate token clears at least one of those."),
                 "no_liquidity"))
 
     total = sum(s["category"] != "price_movement" for s in signals)
@@ -1263,8 +1267,7 @@ def _what_was_unseen(gaps):
     if "no trading pair found" in reasons:
         return "No source can see this token"
     if "has no record of this token" in reasons:
-        return ("The sell simulator has no record of this token, so it cannot be confirmed "
-                "sellable")
+        return "Honeypot.is returned no record for this lookup, so sellability remains unverified"
     return "What came back about this token does not contain what the check needs"
 
 
@@ -3306,18 +3309,15 @@ def _honeypot_signals(hp, signals, evidence, data_gaps, chain=None, issue=None):
         return
 
     if hp is NO_DATA:
-        # The simulator answered, and its answer is that it has never seen this token.
-        # That is evidence about the token, not an outage on our side -- 15 of 25 sampled
-        # unknown verdicts were this case. Filing it under "upstream request failed"
-        # excused it from the no-trace escalation in _finalize, which is precisely the
-        # rule written for a token nothing can verify.
+        # A 404 describes this Honeypot.is lookup only. Treating it as a request
+        # failure used to bypass the no-trace escalation in _finalize.
         data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                           "reason": _gap(_ABOUT_TOKEN,
                                          "the sell simulator has no record of this token")})
         settled, sells, buys = _sells_demonstrated(evidence)
         if settled:
             _sells_answer(signals, evidence, sells, buys,
-                          "The sell-simulation service has no record of this token")
+                          "Honeypot.is returned no simulation record for this lookup")
             return
         if evidence.get("pools_all_empty"):
             signals.append(_sig(
@@ -3326,10 +3326,9 @@ def _honeypot_signals(hp, signals, evidence, data_gaps, chain=None, issue=None):
                 "Sellability remains unverified.", "sellability"))
         else:
             signals.append(_sig(
-                "warn", "No simulator has traded this token",
-                "The sell-simulation service has no record of this token at all. That is "
-                "unusual for anything with a real market and means sellability could not be "
-                "checked.", "sellability"))
+                "warn", "No simulation record from Honeypot.is",
+                "Honeypot.is returned no simulation record for this lookup. "
+                "Sellability remains unverified.", "sellability"))
         return
 
     if hp is None:
