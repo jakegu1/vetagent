@@ -5418,7 +5418,8 @@ def test_token_2022_shapes_this_upstream_actually_sends():
           "77.77" not in json.dumps(r), "77.77 reached the answer")
 
 
-def test_every_data_gap_declares_its_kind():
+# Keep the test name cited by the original E24, E27, E31 and E33 decisions.
+def test_every_data_gap_declares_which_of_three_things_it_is():
     """A gap declares its cause, including contradictory sell evidence.
 
     The 2026-09-20 review found the same root cause in three places at once: "we do not

@@ -849,7 +849,7 @@ def _gap(kind, detail=""):
 
     Every reason string in this file is built here, so no site can quietly invent a new
     kind of gap or hand a caller a prefix that contradicts what happened. The guard that
-    keeps it that way is `test_every_data_gap_declares_its_kind`: it
+    keeps it that way is `test_every_data_gap_declares_which_of_three_things_it_is`: it
     reads this file and fails on any `"reason":` that did not come through this function.
     """
     if kind not in _GAP_KINDS:
@@ -866,7 +866,7 @@ def _our_coverage_gap(data_gaps, signals, dimension, source, detail, name, messa
     Solana holder list, which then scored a clean, settled mint 4 and named itself the
     driver (2026-09-21). Filed through here, the severity and the category are not a choice
     any site makes, and the gap and its signal cannot drift apart in the source.
-    `test_every_data_gap_declares_its_kind` fails on any
+    `test_every_data_gap_declares_which_of_three_things_it_is` fails on any
     `_gap(_NOT_COVERED, ...)` written anywhere else.
 
     `data_gaps` may be None where the caller has no list to file into (the Token-2022
@@ -1143,7 +1143,7 @@ def _unknown_guidance(result, data_gaps):
 
     So the triple is a function of which kinds are present and nothing else, and the
     sentence is one clause per kind present -- no kind's clause can be removed by another
-    kind turning up. `test_every_data_gap_declares_its_kind` generates
+    kind turning up. `test_every_data_gap_declares_which_of_three_things_it_is` generates
     every combination and holds each to the rule and to its own sentence.
     """
     critical = [g for g in data_gaps if g.get("dimension") in _CRITICAL_DIMENSIONS] or \
