@@ -3174,6 +3174,16 @@ def _seller_detail_matches(data, attrs, network, pool):
     return True
 
 
+def _declared_pool_sides(venue):
+    """Keep an explicit null distinct from an omitted side and trace both reads."""
+    sides = []
+    if "token0" in venue:
+        sides.append(venue["token0"])
+    if "token1" in venue:
+        sides.append(venue["token1"])
+    return sides
+
+
 def _sell_evidence_issue(hp, address, chain, pool=None):
     """Check whether a response can support a verdict on the requested subject."""
     if hp is None or hp is NO_DATA or (chain and chain not in _SIMULATOR_CHAINS):
@@ -3182,7 +3192,9 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
                                        for field in ("token", "chain", "pair")):
         return "invalid response structure"
 
-    token, network, venue = (hp.get(field) or {} for field in ("token", "chain", "pair"))
+    token = hp.get("token") or {}
+    network = hp.get("chain") or {}
+    venue = hp.get("pair") or {}
     chain_id = _SIMULATOR_CHAIN_IDS.get(chain)
     if ("address" in token and str(token["address"]).lower() != address.lower()
             or chain_id is not None and any(
@@ -3192,7 +3204,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
     venue_info = venue.get("pair", {})
     if not isinstance(venue_info, dict):
         return "invalid response structure"
-    sides = [venue_info[key] for key in ("token0", "token1") if key in venue_info]
+    sides = _declared_pool_sides(venue_info)
     if any(not isinstance(side, str) or not _looks_evm(side) for side in sides):
         return "invalid response structure"
     if len(sides) == 2 and address.lower() not in {side.lower() for side in sides}:
@@ -4840,7 +4852,8 @@ def _clean_sell_observed(raw, evidence, data_gaps):
 def _reported_simulator_identity(response):
     """Read declared venue identity without treating a request as an observation."""
     body = response if isinstance(response, dict) else {}
-    chain, pair = body.get("chain", {}), body.get("pair", {})
+    chain = body.get("chain", {})
+    pair = body.get("pair", {})
     structure_invalid = (response is not None and response is not NO_DATA and not isinstance(response, dict)
                          or any(key in body and not isinstance(body[key], dict)
                                 for key in ("token", "chain", "pair")))
@@ -4849,19 +4862,20 @@ def _reported_simulator_identity(response):
     venue = pair.get("pair", {})
     structure_invalid = structure_invalid or not isinstance(venue, dict)
     venue = venue if isinstance(venue, dict) else {}
+    # Literal reads let the upstream monitor follow every venue declaration.
+    missing = object()
     pools, invalid_pool = set(), False
-    for item, key in ((body, "pairAddress"), (venue, "address"), (pair, "address")):
-        if key in item:
-            value = item[key]
-            if not isinstance(value, str) or not _EVM_RE.fullmatch(value):
-                invalid_pool = True
-            else:
-                pools.add(value.lower())
-    chain_ids, invalid_chain = set(), False
-    for item, key in ((chain, "id"), (pair, "chainId")):
-        if key not in item:
+    for value in (body.get("pairAddress", missing), venue.get("address", missing), pair.get("address", missing)):
+        if value is missing:
             continue
-        value = item[key]
+        if not isinstance(value, str) or not _EVM_RE.fullmatch(value):
+            invalid_pool = True
+        else:
+            pools.add(value.lower())
+    chain_ids, invalid_chain = set(), False
+    for value in (chain.get("id", missing), pair.get("chainId", missing)):
+        if value is missing:
+            continue
         if type(value) is int and value > 0:
             chain_ids.add(value)
         elif isinstance(value, str) and len(value) <= 20 and re.fullmatch(r"[0-9]+", value) and int(value) > 0:
@@ -4881,7 +4895,7 @@ def _simulator_sides_conflict(response, address, same_pool):
         return False
     target = address.lower()
     venue = response.get("pair", {}).get("pair", {})
-    sides = [_market_address_key(venue[k]) for k in ("token0", "token1") if k in venue]
+    sides = [_market_address_key(side) for side in _declared_pool_sides(venue)]
     if any(not _EVM_RE.fullmatch(side) for side in sides):
         return True
     if len(sides) == 2 and sides[0] == sides[1]:
