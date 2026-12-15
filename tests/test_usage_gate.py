@@ -456,9 +456,9 @@ def test_the_blind_spot_report_never_moves_the_verdict():
 
     On 2026-09-11 the gate read YES on `curl` -- untagged probes from the owner's own
     machine, which egresses through Tokyo, so `OWNER_COUNTRIES = {"CN"}` did not catch them.
-    Looking into that turned up a second thing: `find_new_hot_pools` returns `count` and
-    `scanned` and no verdict field, so `_record_call` writes "" for it, and a caller whose
-    use of this product is pool discovery can never satisfy "received a real verdict".
+    At that time `find_new_hot_pools` returned counts without a status, so the recorded
+    verdict was empty. Preserve this historical fixture even though discovery now
+    returns a status.
     The two clients in the data that named themselves something unmistakably not ours were
     both filed under `no:` for that reason.
 
@@ -1162,6 +1162,7 @@ def _t074_case(domains, eligible=False):
                             ("Q9", "US" if schema == "legacy-v1" else "??"),
                             ("Q10", "low"), ("Q11", "")):
             replies[slot]["data"].append(dict(storage_schema=schema, k=value, n=3))
+        replies["Q7"]["data"][-1].update(mcp_n=0, mcp_errors=0, mcp_results=0)
     return {"domains": tuple(domains), "eligible": legacy and eligible, "replies": replies}
 
 
@@ -1252,6 +1253,44 @@ def _t074_no_current_decision(name, result):
 def _t074_expected_slots(eligible):
     return ["Q1", "Q2", "Q3"] + (["Q4"] if eligible else []) + [
         "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11"]
+
+
+def test_discovery_statuses_explain_both_edges_of_the_frozen_rule():
+    tools = [("example-probe", {"n": 2, "days": 2, "tools": {"find_new_hot_pools"}})]
+    for values, expected in (({"ok": 2}, "NEAR"), ({"ok": 1, "partial": 1}, "YES"),
+                             ({"(none)": 2}, "NO")):
+        profile = {"example-probe": {"days": {"a", "b"}, "verdicts": values}}
+        before = usage.gate_verdict(tools, profile)
+        notes = " ".join(usage.blind_spot_lines(tools, profile))
+        check("historical discovery result stays %s" % expected,
+              before[0] == expected and before == usage.gate_verdict(tools, profile))
+        check("discovery statuses can pass while repeated ok alone cannot",
+              all(word in notes for word in ("ok", "partial", "probe", "repeated"))
+              and "no verdict is POSSIBLE" not in notes and "no verdict field" not in notes)
+
+
+def test_mcp_breakdown_separates_tool_results_and_errors_without_new_queries():
+    case = _t074_case(("legacy-v1", "calls-v2-io"), True)
+    rows = case["replies"]["Q7"]["data"]
+    rows[0].update(mcp_n=4, mcp_errors=4, mcp_results=0)
+    rows.append(dict(storage_schema="legacy-v1", k="find_new_hot_pools", n=2,
+                     mcp_n=3, mcp_errors=0, mcp_results=3))
+    result = _t074_main(case)
+    report = result["stdout"]
+    sql = dict(result["seen"])["Q7"]
+    check("the report distinguishes weighted MCP calls, error flags and recorded results",
+          "MCP 4 calls, 4 errors, 0 results" in report
+          and "MCP 3 calls, 0 errors, 3 results" in report
+          and report.count("MCP 0 calls") == 0 and result["value"] == 0)
+    check("MCP counting excludes both project prefixes and keeps legacy inputs",
+          all(term in sql for term in ("tools/call", "vetagent-", "growth-os-",
+                                       "_sample_interval", "double2", "blob3"))
+          and [slot for slot, _ in result["seen"]] == _t074_expected_slots(True))
+    del rows[0]["mcp_errors"]
+    missing = _t074_main(case)
+    check("missing error evidence is not a zero and cannot change the historical rule",
+          missing["value"] == 1 and "[Q7]: malformed" in missing["stdout"]
+          and missing["gates"] == result["gates"])
 
 
 def test_a3_usage_summary_and_early_returns():
