@@ -1017,7 +1017,9 @@ def _assessment_scope_error(error):
 def _assessment_reference(fields):
     """Reject venue selectors on assessment, without rejecting unrelated client metadata."""
     for key in fields:
-        if key != "reference_pool_id" and key.replace("_", "").replace("-", "").lower() in (
+        # Query serializers commonly use market_ref[pool_id] or market_ref.pool_id.
+        field = key.partition("[")[0].partition(".")[0]
+        if key != "reference_pool_id" and field.replace("_", "").replace("-", "").lower() in (
             "marketref", "marketid", "marketsource", "marketdex", "marketaddress",
             "pool", "poolid", "poolref", "pooladdress", "poolurl", "pair", "pairid", "pairaddress",
             "targetpool", "targetpoolid", "requestedpool", "requestedpoolid", "referencepool", "referencepoolid",
@@ -1088,6 +1090,8 @@ async def _call_tool(req_id, params):
     try:
         if name == "assess_token_risk":
             hint = args.get("chain_hint")
+            if "reference_pool_id" in args and (type(hint) is not str or not hint.strip()):
+                raise ValueError("reference_pool_id requires an explicit supported chain_hint.")
             # Only REST documents chain as an alias. A second explicit value may
             # conflict, but a lone extra field must not replace MCP's default scope.
             hints = (hint, args.get("chain")) if hint else (hint,)
