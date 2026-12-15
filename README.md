@@ -121,7 +121,7 @@ A risk tool that honestly says "I don't know" is useful. One that guesses is not
 
 | Tool | What it does |
 |---|---|
-| `assess_token_risk(address, chain_hint?, verbose?, require_requested_network?)` | Full risk profile: liquidity depth, pair age and same-ticker impersonation on all eight chains; sellability simulation, taxes, contract permissions and upstream aggregate verdicts on Ethereum, BSC and Base; mint/freeze authority and Token-2022 extensions on Solana. On Solana, holder concentration is reported only when RugCheck supplies a holder list; missing lists remain a coverage gap. |
+| `assess_token_risk(address, chain_hint?, verbose?, require_requested_network?, reference_pool_id?)` | Full risk profile: liquidity depth, pair age and same-ticker impersonation on all eight chains; sellability simulation, taxes, contract permissions and upstream aggregate verdicts on Ethereum, BSC and Base; mint/freeze authority and Token-2022 extensions on Solana. On Solana, holder concentration is reported only when RugCheck supplies a holder list; missing lists remain a coverage gap. |
 | `get_token_liquidity(address, chain_hint?, comparison_context?, include_known_address_balances?, include_other_markets?, market_ref?)` | Liquidity snapshot with optional market comparisons and exact rechecks of listed markets. The optional balance check reports the selected pool and canonical zero/dead addresses as shares of supply at a fixed block on Ethereum, BSC and Base. See the [API guide](https://vetagent.dev/api). |
 | `find_new_hot_pools(chain?, limit?, listing?)` | Default `mixed` scans new then trending. For active pools use `listing=trending`. Optional `min_liquidity_usd`, `min_volume_24h_usd` and `require_activity_both_windows` filter the observed list before the limit. Optional `trade_activity` counts buys plus sells in the last hour and the preceding five hours for each pool. Inspect these counts alongside age, current liquidity and volume. These observations do not establish sustained funding, exit availability or safety. Discovery only — **not a safety endorsement** |
 
@@ -130,6 +130,9 @@ contract addresses, so the same address exists on multiple chains with wildly
 different prices. The hint is a preference and the returned assessment can cover
 another network. Set `require_requested_network=true` with a supported `chain_hint`
 when your integration needs a refusal for an unconfirmed or different network.
+In that mode, add `reference_pool_id` to compare your pool separately with the
+displayed market and the simulator's reported venue in `evidence.reference_pool`.
+This checks identity only. It cannot select the venue or confirm a sale.
 
 Full agent-facing contract: [`docs/AGENT-INTEGRATION.md`](docs/AGENT-INTEGRATION.md).
 

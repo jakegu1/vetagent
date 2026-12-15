@@ -4920,6 +4920,30 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
     return relation, details
 
 
+def _reference_pool_comparison(chain, reference, details):
+    """Compare only identities qualified by _pool_correspondence, independent of trade success."""
+    def compare(pool):
+        if pool is None:
+            return {"relation": "unknown", "pool_id": None}
+        same = pool == reference if chain == "solana" else pool.lower() == reference.lower()
+        return {"relation": "same" if same else "different", "pool_id": pool}
+
+    market = details["market_pool"] if details["market_chain"] == chain else None
+    # A missing or unidentifiable display market need not obscure a reported venue.
+    # The reported fields already come from the adopted response, never a request
+    # or an attempted retry. A valid pair alone cannot overrule a token/chain conflict.
+    reason = details["reason"]
+    market_gap = (reason in ("no_market", "invalid_pool", "missing_pool") and market is None
+                  or reason == "missing_chain" and details["market_chain"] is None)
+    simulator = None
+    if (chain in _SIMULATOR_CHAINS and _EVM_RE.fullmatch(reference)
+            and details["adopted_response"] in ("default", "retry")
+            and details["reported_chain"] == chain and (reason is None or market_gap)):
+        simulator = details["reported_pool"]
+    return {"chain": chain, "pool_id": reference,
+            "assessment_market": compare(market), "simulator": compare(simulator)}
+
+
 def _reported_max_sell(response, address, chain, pool_link, scope_reason):
     """Expose an exact per-sell source fact without changing risk or venue selection."""
     if not isinstance(response, dict):
@@ -4987,7 +5011,11 @@ def _require_assessment_network(result, requested, markets, source, address):
         raise AssessmentScopeError(requested, observed, reason)
 
 
-async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False):
+_NO_REFERENCE_POOL = object()  # An explicit JSON null is invalid, unlike an omitted field.
+
+
+async def assess(address, chain_hint=None, verbose=False, *, require_requested_network=False,
+                 reference_pool_id=_NO_REFERENCE_POOL):
     """The core call: a token's risk profile. Fail closed, address validated up front."""
     address = validate_address(address)
     if chain_hint is not None and not isinstance(chain_hint, str):
@@ -4997,6 +5025,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     strict_chain = _canonical_chain(chain_hint)
     if require_requested_network and strict_chain not in _KNOWN_CHAINS:
         raise ValueError("require_requested_network needs a supported explicit chain_hint")
+    if reference_pool_id is not _NO_REFERENCE_POOL:
+        if not require_requested_network:
+            raise ValueError("reference_pool_id requires require_requested_network=true.")
+        if _validated_chain_pool_id(reference_pool_id, strict_chain) is None:
+            raise ValueError("reference_pool_id must be a complete pool ID on the requested network.")
     _begin_request()            # per-request; drained into evidence at the end
     signals, evidence, data_gaps = [], {}, []
     pool_id = None
@@ -5357,6 +5390,9 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         bp = result["evidence"].get("best_pair")
         if isinstance(bp, dict):
             bp.pop("pair_address", None)
+    if reference_pool_id is not _NO_REFERENCE_POOL:
+        result["evidence"]["reference_pool"] = _reference_pool_comparison(
+            strict_chain, reference_pool_id, pool_link_details)
     return result
 
 
