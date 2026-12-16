@@ -17,6 +17,8 @@ python_modules/
 *.token
 *.credential
 access.jsonl
+/usage.txt
+/usage-report.zip
 
 # Local credentials.
 .dev.vars
@@ -68,6 +70,7 @@ docs/VetAgent_Product_Strategy_Evaluation.docx
 !/lead/checks.py
 /docs/OWNER.md
 /docs/STRATEGY.md
+/docs/EXPERIMENT_C.md
 /docs/OPPORTUNITIES.md
 /docs/HANDOFF.md
 /docs/AUDIT_BRIEF.md

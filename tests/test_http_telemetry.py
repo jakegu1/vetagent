@@ -1101,14 +1101,8 @@ def test_an_unissued_verification_token_is_absent_not_wrong():
 
 
 def test_the_glama_ownership_proof_is_still_served():
-    """`docs/SCORECARD.md` claims a Glama listing. That claim rests on this route.
-
-    `src/entry.py`'s own comment says it: the claim file "must stay served -- Glama
-    re-verifies, and ownership lapses if it 404s". Nothing checked that it was served, and
-    the scorecard scores the Glama channel `True` with the note "Ownership verified", so a
-    refactor that dropped this route would silently turn a published claim false. The
-    scorecard's own rule is that a channel row changes only when somebody went and looked;
-    this is the part a test can look at.
+    """Glama periodically rechecks the ownership proof at this route.
+    A refactor that drops the file would break verification on the next check.
 
     Why it earned a test on 2026-09-10: punkpeye/awesome-remote-mcp-servers#131 was held by
     an automated triage check reading the Glama connector as unknown/unhealthy. The

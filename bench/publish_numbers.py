@@ -6,9 +6,7 @@ Usage:
 
 Why this exists
 ---------------
-The product's whole pitch is that it publishes its own accuracy, and the GEO thesis
-underneath it is that a model will cite numbers it can check. An external audit found
-those numbers three generations out of date in every place a reader meets them: the
+An audit found that benchmark figures had drifted across the public pages. The
 README, the landing page and `/llms.txt` all said 199 tokens, an 11.3% false-positive
 rate, 21.0% unknown and "recall not measurable", while `bench/results.md` said 558, 3.5%,
 17.2% and a measured recall.
@@ -42,42 +40,36 @@ TARGETS = [
     # its numbers can be checked is the worst possible place to have a drift, and an
     # external audit found it before any of our own guards did. Adding it here means the
     # guard fails instead of a reader noticing.
-    ("docs/SCORECARD.md", r"false positive rate \(healthy rated high\) \| [\d.]+ \| 5 \| ([\d.]+)%",
+    ("docs/SCORECARD.md", r"false positive rate \(healthy rated high\) \| ([\d.]+)%",
      "fp_pct"),
     # The production row has two forms and bench/scorecard.py picks one by its own rule
     # (_scorecard_production_row). This guard knew only the figure, so when b051254 moved
     # the window below the floor, the scorecard wrote "not measured" as it should and this
     # target went red on every CI run from 2026-09-22 -- with no figure for --write to fix.
     # Both forms are targets; the one the scorecard is not printing must be absent.
-    ("docs/SCORECARD.md",
-     r"unknown rate \(production, served answers\) \| [\d.]+ \| 5 \| ([\d.]+)% of",
+    ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| ([\d.]+)% of",
      "scorecard_production_pct"),
-    ("docs/SCORECARD.md",
-     r"unknown rate \(production, served answers\) \| — \| 5 \| not measured \((.+?)\) \|",
+    ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| [\d.]+% of (\d+),",
+     "scorecard_production_n"),
+    ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| [\d.]+% of \d+, ([\d?-]+) to",
+     "scorecard_production_start"),
+    ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| [\d.]+% of \d+, [\d?-]+ to ([\d-]+)",
+     "scorecard_production_end"),
+    ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| not measured \((.+?)\) \|",
      "scorecard_production_why"),
+    ("docs/SCORECARD.md", r"pool identity match \| not measured \((.+?)\) \|", "pool_match_why"),
+    ("docs/SCORECARD.md", r"pool identity match \| ([\d.]+)%", "pool_match_pct"),
+    ("docs/SCORECARD.md", r"pool identity match \| [\d.]+% \((\d+) of", "pool_match_same"),
+    ("docs/SCORECARD.md", r"pool identity match \| [\d.]+% \(\d+ of (\d+)\)", "pool_match_total"),
+    ("docs/SCORECARD.md", r"pool identity match \| [\d.]+% \(\d+ of \d+\), (\d+) unverified", "pool_match_unverified"),
     ("docs/SCORECARD.md",
-     r"false-block rate \(liquid healthy rated medium or high\) \| [\d.]+ \| 5 \| ([\d.]+)%",
+     r"false-block rate \(liquid healthy rated medium or high\) \| ([\d.]+)%",
      "false_block_pct"),
-    ("docs/SCORECARD.md", r"unknown rate \(benchmark, cached upstreams\) \| [\d.]+ \| 5 \| ([\d.]+)%",
+    ("docs/SCORECARD.md", r"unknown rate \(benchmark, cached upstreams\) \| ([\d.]+)%",
      "unknown_pct"),
     ("README.md", r"a \*\*([\d.]+)% false positive rate\*\*", "fp_pct"),
     ("README.md", r"false positive rate\*\* on (\d+) healthy tokens", "healthy_n"),
     ("README.md", r"\*\*([\d.]+)% unknown rate\*\*", "unknown_pct"),
-    # Owner-power recall, formerly two _EXEMPT_LINES rows reading "there is no source of
-    # truth to track". There is one now -- bench/owner_powers.json, written by
-    # `python bench/selector_mine.py --write` -- so the exemption came out and these went
-    # in. The before-figures are tracked as well as the after-figures: "up from 7.9%" is a
-    # claim about the same measurement and drifts the same way.
-    # Every space in these six is `\s+`, not a literal space. The first draft used literal
-    # spaces and four of the six failed on the same run, because the paragraph wraps between
-    # "78.9% of" and "those that can blacklist" -- so the pattern was looking for a sentence
-    # that exists only after the line breaks are removed. This is the same fragility W21
-    # recorded for exemptions ("an exemption that moves when prose re-wraps is not an
-    # exemption"), and a target is no different. Caught by the guard on its own first run.
-    # Re-pointed 2026-09-12: the post now leads with the OUT-OF-SAMPLE figures, because the
-    # ones it led with before were in-sample and described the corpus rather than the reader's
-    # token. Both sets are tracked, so neither can drift and the pair cannot be quietly
-    # reduced to whichever is flattering.
     ("src/landing.html", r"Measured on (\d+) tokens:", "n"),
     ("src/landing.html", r"benchmark rows\)\. (\d+) of \d+ cases with a dead outcome label", "dead_not_low_n"),
     ("src/landing.html", r"benchmark rows\)\. \d+ of (\d+) cases with a dead outcome label", "dead_n"),
@@ -127,19 +119,6 @@ TARGETS = [
     ("README.md", r"Sampling has turned up (\d+) dead tokens in \d+", "dead_n"),
     ("README.md", r"Sampling has turned up \d+ dead tokens in (\d+)", "n"),
     ("README.md", r"the adversarial cohort is (\d+) contracts", "adversarial_n"),
-    # docs/EXPERIMENT_C.md is the text that goes to Hacker News and Reddit. A number
-    # that drifts there is worse than one that drifts in the README: it is quoted in
-    # public, by us, to an audience invited specifically to check it.
-    ("docs/EXPERIMENT_C.md", r"false positives \(n=\d+\) \| \*\*([\d.]+)%\*\* \(\d+ of", "fp_pct"),
-    ("docs/EXPERIMENT_C.md", r"false positives \(n=\d+\) \| \*\*[\d.]+%\*\* \((\d+) of", "fp_n"),
-    ("docs/EXPERIMENT_C.md", r"`unknown` \(n=\d+\) \| \*\*([\d.]+)%\*\* \(\d+ of", "unknown_pct"),
-    ("docs/EXPERIMENT_C.md", r"`unknown` \(n=\d+\) \| \*\*[\d.]+%\*\* \((\d+) of", "unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"centralised, rated high \(n=\d+\) \| \*\*[\d.]+%\*\* \((\d+) of",
-     "centralized_high_n"),
-    ("docs/EXPERIMENT_C.md", r"centralised, rated high \(n=\d+\) \| \*\*([\d.]+)%\*\* \(\d+ of",
-     "centralized_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"\| ([\d.]+)% \(26 of \d+\) \|", "dead_not_low_pct"),
-    ("docs/EXPERIMENT_C.md", r"\| \*\*([\d.]+)%\*\* \(3 of \d+\) \|", "dead_high_pct"),
     # src/pages.py /method (2026-09-15): each table row guards its rate, its count and its
     # denominator, anchored on the row label so a moved count cannot unhook it.
     ("src/pages.py", r"<tr><td>Healthy tokens rated high \(false positives\)</td><td class=\"num\">([\d.]+)%", "fp_pct"),
@@ -172,167 +151,11 @@ TARGETS = [
     # The landing FAQ said "16 of which hold under a dollar" while the benchmark said 15, and
     # nothing guarded it (found 2026-09-15 while writing the /method page).
     ("src/landing.html", r"17 tokens so far, (\d+) of which hold under a dollar", "adversarial_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"pools match in ([\d.]+)% of benchmark rows with two verified pool identities",
-     "pool_match_pct"),
-    # The false-block rate: liquid healthy tokens rated medium or high. The FP rate counts
-    # only `high`, while an agent treats `medium` as do-not-trade, so the FP row alone
-    # understated what a caller is refused. Printed beside it, never folded into it.
-    ("docs/EXPERIMENT_C.md", r"false blocks \(n=\d+\) \| \*\*([\d.]+)%\*\* \(\d+ of",
-     "false_block_pct"),
-    ("docs/EXPERIMENT_C.md", r"false blocks \(n=\d+\) \| \*\*[\d.]+%\*\* \((\d+) of",
-     "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"false blocks \(n=(\d+)\)", "false_block_of"),
     ("README.md", r"\*\*([\d.]+)% false-block rate\*\*", "false_block_pct"),
     ("README.md", r"false-block rate\*\* \((\d+) of \d+", "false_block_n"),
     ("README.md", r"false-block rate\*\* \(\d+ of (\d+)", "false_block_of"),
     ("src/landing.html", r'<td>Liquid healthy tokens rated medium or high</td><td class="num high">([\d.]+)%',
      "false_block_pct"),
-    ("docs/EXPERIMENT_C.md", r"\*\*([\d.]+)% of the dataset is Base",
-     "base_share_pct"),
-    ("docs/EXPERIMENT_C.md", r"dead or adversarial tokens are ([\d.]+)% Base", "bad_base_share_pct"),
-    ("docs/EXPERIMENT_C.md", r"dataset is ([\d.]+)% Base\"\. True", "base_share_pct"),
-    # The rewritten post leads with the number the old one never printed: recall on the
-    # adversarial cohort, in both columns. A review found the post described four of its
-    # five figures wrongly, so every figure it now carries is bound to the benchmark
-    # rather than typed -- including, deliberately, the ablated ones, because publishing
-    # 64.7% without 17.6% beside it is the flattering half of a pair.
-    ("docs/EXPERIMENT_C.md", r"the engine rates \*\*([\d.]+)%\*\* \(\d+ of \d+\) high risk",
-     "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"the engine rates \*\*[\d.]+%\*\* \((\d+) of \d+\) high risk",
-     "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"the engine rates \*\*[\d.]+%\*\* \(\d+ of (\d+)\) high risk",
-     "adversarial_n"),
-    ("docs/EXPERIMENT_C.md", r"contract signals and it is \*\*([\d.]+)%\*\*",
-     "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"with \*\*([\d.]+)%\*\* rated \*low\*",
-     "adversarial_low_ablated_pct"),
-    ("docs/EXPERIMENT_C.md",
-     r"Adversarial contracts rated high \(n=\d+\) \| \*\*([\d.]+)%\*\*",
-     "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md",
-     r"Adversarial contracts rated high \(n=\d+\) \| \*\*[\d.]+%\*\* \(\d+ of \d+\) \| \*\*([\d.]+)%\*\*",
-     "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md",
-     r"not rated low \(n=\d+\) \| [\d.]+% \(\d+ of \d+\) \| \*\*([\d.]+)%\*\*",
-     "dead_not_low_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"([\d.]+)% becoming [\d.]+% is the clearest case",
-     "dead_not_low_pct"),
-    ("docs/EXPERIMENT_C.md", r"[\d.]+% becoming ([\d.]+)% is the clearest case",
-     "dead_not_low_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"a median of \$([\d,]+) in the pool", "alive_median_liq"),
-    ("docs/EXPERIMENT_C.md", r"Of the (\d+) tokens where the engine saw", "alive_deep_n"),
-    ("docs/EXPERIMENT_C.md", r"depth, \*\*(\d+)\*\* (?:was|were) rated high", "alive_deep_high_n"),
-    ("docs/EXPERIMENT_C.md", r"All (\d+) false\s+positives are among", "alive_thin_high_n"),
-    # Five copies of the false-positive rate that no target named. The unclaimed-percentage
-    # scan counted them as claimed because the same value was claimed elsewhere in the file,
-    # so they looked guarded for exactly as long as they were right: the first re-measurement
-    # that moved the rate (W31, 4.3 -> 3.1) left all five behind.
-    ("docs/EXPERIMENT_C.md", r"realised market outcome it is ([\d.]+)%", "fp_pct"),
-    ("docs/EXPERIMENT_C.md",
-     r"Adversarial contracts rated high \(n=\d+\) \| \*\*[\d.]+%\*\* \((\d+) of",
-     "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of those 17\s+hold under a dollar", "adversarial_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"control has a median of \$([\d,]+)", "alive_median_liq"),
-    ("docs/EXPERIMENT_C.md", r"\*\*([\d.]+)% of centralised-tagged tokens rated high",
-     "centralized_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"Of those (\d+), the \d+\s+with a liquidity figure", "centralized_high_n"),
-    ("docs/EXPERIMENT_C.md", r"Of those \d+, the (\d+)\s+with a liquidity figure",
-     "centralized_high_priced_n"),
-    ("docs/EXPERIMENT_C.md", r"-- (\d+) under a dollar,\s+median", "centralized_high_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"But (\d+) of the \d+ unknowns are one free upstream",
-     "unknown_simulator_n"),
-    ("docs/EXPERIMENT_C.md", r"But \d+ of the (\d+) unknowns are one free upstream", "unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"of \$(\d+)k in the pool\. That is my supply chain",
-     "unknown_simulator_median_k"),
-    ("docs/EXPERIMENT_C.md", r"Another (\d+)\s+are tokens whose every pool is priced",
-     "unknown_unbacked_n"),
-    ("docs/EXPERIMENT_C.md", r"cohort —\s+([\d.]+)% full, [\d.]+% ablated", "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"cohort —\s+[\d.]+% full, ([\d.]+)% ablated",
-     "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"are among the (\d+)\s+thin ones", "alive_thin_n"),
-    ("docs/EXPERIMENT_C.md", r"held-out contract oracle it is ([\d.]+)%", "goplus_fp_pct"),
-    # The venue texts of 2026-09-19 -- X as posted, r/ethdev and the MCP Discord for the owner
-    # to post. One named pattern per copy: a target reads only its first match, and a value
-    # claimed elsewhere in the file looks guarded exactly as long as it is right (the five
-    # fp_pct copies above). The retired drafts' targets went with their text.
-    ("docs/EXPERIMENT_C.md", r"Of (\d+) contracts a held-out scanner calls adversarial, my", "adversarial_n"),
-    ("docs/EXPERIMENT_C.md", r"for AI agents rates (\d+) high risk \(", "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"for AI agents rates \d+ high risk \(([\d.]+)%\)", "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of those pools hold under \$1 of liquidity", "adversarial_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"contract signals alone: ([\d.]+)%", "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"my own open-source pre-trade token-risk check: ([\d.]+)% of adversarial", "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"rated high, ([\d.]+)% on contract signals alone \(n=\d+\)", "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"on contract signals alone \(n=(\d+)\)\. The harness", "adversarial_n"),
-    ("docs/EXPERIMENT_C.md", r"On (\d+) contracts a held-out oracle labels adversarial", "adversarial_n"),
-    ("docs/EXPERIMENT_C.md", r"oracle labels adversarial, it rates ([\d.]+)% \(\d+ of \d+\) high", "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"oracle labels adversarial, it rates [\d.]+% \((\d+) of \d+\) high", "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"impersonation and the rest\) and it is ([\d.]+)% high", "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"% high, with ([\d.]+)% rated \*low\*", "adversarial_low_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of those 17 hold under a dollar of liquidity, so the full column is substantially detecting", "adversarial_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of the 17 are on Base", "adversarial_base_n"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) tokens on Ethereum, BSC and Base \(", "n"),
-    ("docs/EXPERIMENT_C.md", r"tokens on Ethereum, BSC and Base \(([\d.]+)% Base\)", "base_share_pct"),
-    ("docs/EXPERIMENT_C.md", r"Of (\d+) tokens that actually died, ", "dead_n"),
-    ("docs/EXPERIMENT_C.md", r"actually died, ([\d.]+)% \(\d+ of \d+\) are rated high", "dead_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"actually died, [\d.]+% \((\d+) of \d+\) are rated high", "dead_high_n"),
-    ("docs/EXPERIMENT_C.md", r"are rated high\. ([\d.]+)% are not rated low", "dead_not_low_pct"),
-    ("docs/EXPERIMENT_C.md", r"are not rated low, but that falls to ([\d.]+)% on contract signals only", "dead_not_low_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"False positives: ([\d.]+)% \(\d+ of \d+\) against market outcome", "fp_pct"),
-    ("docs/EXPERIMENT_C.md", r"False positives: [\d.]+% \((\d+) of \d+\) against", "fp_n"),
-    ("docs/EXPERIMENT_C.md", r"False positives: [\d.]+% \(\d+ of (\d+)\) against", "healthy_n"),
-    ("docs/EXPERIMENT_C.md", r"against market outcome, ([\d.]+)% against the held-out contract oracle", "goplus_fp_pct"),
-    ("docs/EXPERIMENT_C.md", r"The healthy control's median pool is \$([\d,]*\d)", "alive_median_liq"),
-    ("docs/EXPERIMENT_C.md", r"and all (\d+) are among the \d+ thin \(under", "alive_thin_high_n"),
-    ("docs/EXPERIMENT_C.md", r"are among the (\d+) thin \(under \$10k\)", "alive_thin_n"),
-    ("docs/EXPERIMENT_C.md", r"- ([\d.]+)% \(\d+ of \d+\) of liquid \(\$100k\+\) tokens", "false_block_pct"),
-    ("docs/EXPERIMENT_C.md", r"- [\d.]+% \((\d+) of \d+\) of liquid \(\$100k\+\) tokens", "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"- [\d.]+% \(\d+ of (\d+)\) of liquid \(\$100k\+\) tokens", "false_block_of"),
-    ("docs/EXPERIMENT_C.md", r"likely refuse; another (\d+) come back `unknown`", "false_block_unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"moved this from \d+ to (\d+); I chose it", "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"I chose it with these same (\d+) tokens in view, so treat", "n"),
-    ("docs/EXPERIMENT_C.md", r"- ([\d.]+)% \(\d+ of \d+\) of benchmark answers are `unknown`", "unknown_pct"),
-    ("docs/EXPERIMENT_C.md", r"- [\d.]+% \((\d+) of \d+\) of benchmark answers", "unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"- [\d.]+% \(\d+ of (\d+)\) of benchmark answers", "n"),
-    ("docs/EXPERIMENT_C.md", r"the live service returned ([\d.]+)% of \d+ answers", "production_unknown_pct"),
-    # The rate's own n and window, or --write re-dates nothing and a newer rate lands in an
-    # older sentence (_production_window).
-    ("docs/EXPERIMENT_C.md", r"the live service returned [\d.]+% of (\d+) answers", "production_n"),
-    ("docs/EXPERIMENT_C.md", r"the live service returned [\d.]+% of \d+ answers from (\d{4}-\d\d-\d\d) to",
-     "production_from"),
-    ("docs/EXPERIMENT_C.md",
-     r"the live service returned [\d.]+% of \d+ answers from \d{4}-\d\d-\d\d to (\d\d-\d\d)",
-     "production_to_md"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of the \d+ benchmark unknowns are one free upstream", "unknown_simulator_n"),
-    ("docs/EXPERIMENT_C.md", r"\d+ of the (\d+) benchmark unknowns are one free upstream", "unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"\((\d+) tokens on Ethereum/BSC/Base; engine as of", "n"),
-    ("docs/EXPERIMENT_C.md", r"labels adversarial, rated high: \*\*([\d.]+)%\*\* \(\d+ of \d+\)", "adversarial_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"labels adversarial, rated high: \*\*[\d.]+%\*\* \((\d+) of \d+\)", "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"labels adversarial, rated high: \*\*[\d.]+%\*\* \(\d+ of (\d+)\)", "adversarial_n"),
-    ("docs/EXPERIMENT_C.md", r"; contract signals only: \*\*([\d.]+)%\*\*", "adversarial_high_ablated_pct"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of the 17 hold under \$1 of liquidity", "adversarial_sub_dollar_n"),
-    ("docs/EXPERIMENT_C.md", r"and (\d+) of the \d+ highs vanish", "adversarial_high_vanish_n"),
-    ("docs/EXPERIMENT_C.md", r"and \d+ of the (\d+) highs vanish", "adversarial_high_n"),
-    ("docs/EXPERIMENT_C.md", r"Confirmed-dead tokens rated high: \*\*([\d.]+)%\*\* \(\d+ of \d+\)", "dead_high_pct"),
-    ("docs/EXPERIMENT_C.md", r"Confirmed-dead tokens rated high: \*\*[\d.]+%\*\* \((\d+) of \d+\)", "dead_high_n"),
-    ("docs/EXPERIMENT_C.md", r"Confirmed-dead tokens rated high: \*\*[\d.]+%\*\* \(\d+ of (\d+)\)", "dead_n"),
-    ("docs/EXPERIMENT_C.md", r"merely centralised, rated medium or high: \*\*([\d.]+)%\*\*", "false_block_pct"),
-    ("docs/EXPERIMENT_C.md", r"merely centralised, rated medium or high: \*\*[\d.]+%\*\* \((\d+) of \d+\)", "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"merely centralised, rated medium or high: \*\*[\d.]+%\*\* \(\d+ of (\d+)\)", "false_block_of"),
-    ("docs/EXPERIMENT_C.md", r"\), plus (\d+) `unknown`", "false_block_unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"took it from \d+ to (\d+); chosen with", "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"`unknown`: \*\*([\d.]+)%\*\* in the benchmark", "unknown_pct"),
-    ("docs/EXPERIMENT_C.md", r"in the benchmark; ([\d.]+)% live", "production_unknown_pct"),
-    ("docs/EXPERIMENT_C.md", r"in the benchmark; [\d.]+% live \((\d\d-\d\d) to", "production_from_md"),
-    ("docs/EXPERIMENT_C.md", r"in the benchmark; [\d.]+% live \(\d\d-\d\d to (\d\d-\d\d)", "production_to_md"),
-    ("docs/EXPERIMENT_C.md", r"(\d+) of the \d+ benchmark unknowns trace to", "unknown_simulator_n"),
-    ("docs/EXPERIMENT_C.md", r"\d+ of the (\d+) benchmark unknowns trace to", "unknown_n"),
-    ("docs/EXPERIMENT_C.md", r"Healthy tokens rated high: \*\*([\d.]+)%\*\* \(\d+ of \d+\) against", "fp_pct"),
-    ("docs/EXPERIMENT_C.md", r"Healthy tokens rated high: \*\*[\d.]+%\*\* \((\d+) of \d+\) against", "fp_n"),
-    ("docs/EXPERIMENT_C.md", r"Healthy tokens rated high: \*\*[\d.]+%\*\* \(\d+ of (\d+)\) against", "healthy_n"),
-    ("docs/EXPERIMENT_C.md", r"all (\d+) among the \d+ where it saw under", "alive_thin_high_n"),
-    ("docs/EXPERIMENT_C.md", r"all \d+ among the (\d+) where it saw under", "alive_thin_n"),
-    ("docs/EXPERIMENT_C.md", r"where it saw under \$10k; ([\d.]+)% against the held-out scanner", "goplus_fp_pct"),
-    ("docs/EXPERIMENT_C.md", r"pushes that\s+([\d.]+)% \*\*down\*\*", "goplus_fp_pct"),
     # The landing page carried three stale counts in PROSE -- "20 confirmed-dead
     # tokens", "2 of those 20", "about five tokens" -- while the percentages beside them
     # were current, because the guard only checked percentages. A bare integer drifts
@@ -348,14 +171,11 @@ TARGETS = [
     ("src/landing.html", r"though only \d+ of (\d+) were rated high", "dead_n"),
     ("src/landing.html", r"Only (\d+) of those \d+ are rated", "dead_high_n"),
     ("src/landing.html", r"Only \d+ of those (\d+) are rated", "dead_n"),
-    # AUDIT_BRIEF.md's three figures went out with its hand-typed score table on 2026-09-14;
-    # the brief now points at docs/SCORECARD.md, where the same figures are guarded above.
     ("src/entry.py", r"## Measured accuracy \(n=(\d+), published\)", "n"),
     # Bare integers in the /llms.txt PROSE. The landing page had exactly this bug --
     # current percentages sitting beside stale counts, because the guard only checked
     # percentages -- and it was fixed there and never here. A hostile review of the
-    # launch post found "a cohort of 20", "Only 2 of those 20" and "about five tokens"
-    # live on the served file, against a measured 30, 3 and 47.
+    # numbers audit found old cohort sizes in the served file.
     ("src/entry.py", r"produced (\d+) cases with pools\s+labelled dead", "dead_n"),
     ("src/entry.py", r"Only (\d+) of those \d+ are rated high", "dead_high_n"),
     ("src/entry.py", r"Only \d+ of those (\d+) are rated high", "dead_n"),
@@ -368,47 +188,6 @@ TARGETS = [
 ]
 
 
-def _production_unknown_pct():
-    """The production unknown rate from the committed artifact the scorecard reads."""
-    path = os.path.join(HERE, "production", "verdicts.json")
-    try:
-        with io.open(path, encoding="utf-8") as f:
-            counts = json.load(f).get("counts") or {}
-    except (OSError, ValueError):
-        return None
-    n = sum(int(counts.get(k, 0)) for k in ("low", "medium", "high", "unknown"))
-    return ("%.1f" % (100.0 * int(counts.get("unknown", 0)) / n)) if n else None
-
-
-def _production_window():
-    """The denominator and the window of that same rate, so a sentence quoting the rate
-    names the measurement it came from.
-
-    Every other figure here is guarded in all its parts -- the percentage, the "(k of n)",
-    the n -- and this one was guarded in one. So `--write` refreshed the percentage and left
-    "of 445 answers from 2026-09-12 to 09-19" standing around it: cfa42f6 and f399498 each
-    put a figure from a later window into a sentence dated to an earlier one, and this guard
-    passed both, because it was only ever asked about the number. The text is the draft
-    that goes to Reddit and the MCP Discord; a rate with the wrong denominator and dates is
-    a false sentence, however current the rate.
-    """
-    path = os.path.join(HERE, "production", "verdicts.json")
-    try:
-        with io.open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    counts = data.get("counts") or {}
-    n = sum(int(counts.get(k, 0)) for k in ("low", "medium", "high", "unknown"))
-    start, end = str(data.get("window_start") or ""), str(data.get("window_end") or "")
-    if not n or len(start) < 10 or len(end) < 10:
-        return {}          # absent means unguarded and visibly so, as for the rate itself
-    return {"production_n": "%d" % n,
-            "production_from": start[:10],
-            "production_from_md": start[5:10],
-            "production_to_md": end[5:10]}
-
-
 # The expected value of a target whose form bench/scorecard.py is not printing right now: that
 # pattern must not match at all (scan()).
 ABSENT = "absent"
@@ -419,38 +198,24 @@ def _scorecard_production_row():
 
     Asked at call time, never copied: the floor, the freshness rule and where the artifact
     lives are the scorecard's (scorecard.production_verdicts). The rate is computed in the
-    scorecard's order too: 46 unknown of 160 prints 28.7 there and 28.8 in
-    _production_unknown_pct()'s order, which still feeds docs/EXPERIMENT_C.md.
+    scorecard's order too, to preserve rounding at half-tenths.
     """
     import scorecard
     verdicts, n, why = scorecard.production_verdicts()
     if verdicts is None:
-        return {"scorecard_production_pct": ABSENT, "scorecard_production_why": why}
-    unknown = int((verdicts.get("counts") or {}).get("unknown", 0))
+        return {"scorecard_production_pct": ABSENT, "scorecard_production_why": why,
+                "scorecard_production_n": ABSENT, "scorecard_production_start": ABSENT,
+                "scorecard_production_end": ABSENT}
+    unknown = int(verdicts["counts"].get("unknown", 0))
     return {"scorecard_production_pct": "%.1f" % (unknown / float(n) * 100),
+            "scorecard_production_n": str(n),
+            "scorecard_production_start": verdicts.get("window_start", "?")[:10],
+            "scorecard_production_end": verdicts["window_end"][:10],
             "scorecard_production_why": ABSENT}
-
-
-def _maturity():
-    """The maturity total, read from the generated scorecard, never from memory."""
-    path = os.path.join(ROOT, "docs", "SCORECARD.md")
-    if not os.path.exists(path):
-        return None
-    with io.open(path, encoding="utf-8") as f:
-        m = re.search(r"## Total: \*\*(\d+) / \d+\*\*", f.read())
-    return m.group(1) if m else None
 
 
 def _pct(a, b):
     return "%.1f" % (100.0 * a / b) if b else "0.0"
-
-
-def _median(xs):
-    xs = sorted(xs)
-    if not xs:
-        return 0
-    mid = len(xs) // 2
-    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2.0
 
 
 def _owner_power_figures():
@@ -507,17 +272,6 @@ def _false_block_population(rows):
     return [r for r in rows
             if (r.get("outcome_label") == "alive" or r.get("goplus_label") == "centralized")
             and (r.get("liquidity_usd") or 0) >= 100_000]
-
-
-def _simulator_unknowns(unknown):
-    # Substring, not startswith: since 2026-09-20 every gap reason opens with one of the
-    # three kinds in `risk._GAP_KINDS`, so "simulation failed" is no longer the first
-    # thing in the string. A startswith here would have counted zero and reported it as
-    # a finding. Rows cached before that date keep the older, unprefixed wording, and
-    # both match.
-    return [r for r in unknown if any(
-        "simulator has no record" in str(g) or "simulation failed" in str(g)
-        for g in (r.get("gap_reasons") or []))]
 
 
 # The canonical contracts, not the ticker. Matching "USDT" by symbol let the published
@@ -650,10 +404,6 @@ TARGETS += _depth_targets()
 # "One in five" became false when W44 moved the false-block row from 30 to 19 of 154, and had
 # no percent sign for the scan to catch. Counts now, each guarded.
 TARGETS += [
-    ("docs/EXPERIMENT_C.md", r"\*\*(\d+) of \d+ liquid, healthy tokens are refused", "false_block_n"),
-    ("docs/EXPERIMENT_C.md", r"\*\*\d+ of (\d+) liquid, healthy tokens are refused", "false_block_of"),
-    ("docs/EXPERIMENT_C.md", r"row above\. (\d+) of the \d+ are the upstream", "false_block_honeypot_n"),
-    ("docs/EXPERIMENT_C.md", r"row above\. \d+ of the (\d+) are the upstream", "false_block_n"),
     ("src/pages.py", r"<strong>(\d+) of \d+ liquid, healthy tokens are refused", "false_block_n"),
     ("src/pages.py", r"<strong>\d+ of (\d+) liquid, healthy tokens are refused", "false_block_of"),
     ("src/landing.html", r"refuses that it should not, (\d+) of \d+\.", "false_block_n"),
@@ -666,10 +416,7 @@ def figures():
     with io.open(RESULTS, encoding="utf-8") as f:
         data = json.load(f)
     rows = data["rows"]
-    comp = (data.get("composition") or {}).get("all") or {"n": 0, "chain": {}}
-    bad = (data.get("composition") or {}).get("bad") or {"n": 0, "chain": {}}
-    goplus_good = (((data.get("goplus") or {}).get("full") or {}).get("good") or {})
-    pool_same, pool_different, _ = outcome_pool_counts(rows)
+    pool_same, pool_different, pool_unknown = outcome_pool_counts(rows)
     pool_both = pool_same + pool_different
 
     alive = [r for r in rows if r.get("outcome_label") == "alive"]
@@ -696,11 +443,6 @@ def figures():
         "centralized_n": "%d" % len(centralized),
         "centralized_high_pct": ("%.1f" % (100.0 * len(centralized_high) / len(centralized))
                                  if centralized else "0.0"),
-        # The least flattering figure in the whole benchmark, and the one the Experiment
-        # C post is built around: of the tokens that actually died, how many did we rate
-        # high. It was quoted in three places and computed in none.
-        "dead_high_pct_round": ("%.0f" % (100.0 * len([r for r in dead if r["verdict"] == "high"])
-                                          / len(dead)) if dead else "0"),
         "dead_high_pct": ("%.1f" % (100.0 * len([r for r in dead if r["verdict"] == "high"])
                                     / len(dead)) if dead else "0.0"),
         "dead_not_low_pct": ("%.1f" % (100.0 * len([r for r in dead if r["verdict"] != "low"])
@@ -712,56 +454,19 @@ def figures():
         # sign, so no guard saw it. Same threshold as bench/results.md's generated sentence.
         "dead_liquid_n": "%d" % len([r for r in dead
                                      if (r.get("liquidity_usd") or 0) >= 5000]),
-        # Everything below was quoted in the Experiment C post and computed nowhere. The
-        # exercise of making them computable found one of them wrong: the post said
-        # "83% of the dataset is Base" twice. The dataset is 58% Base. 83% is the
-        # DEAD-OR-ADVERSARIAL set, 47 tokens, not 576 (the adversarial cohort alone is 17) -- a real weakness of the
-        # sampling, misattributed to a set twelve times larger.
-        "goplus_fp_pct": "%.1f" % (100.0 * goplus_good.get("high", 0.0)),
-        "base_share_pct": ("%.0f" % (100.0 * comp["chain"].get("base", 0) / comp["n"])
-                           if comp.get("n") else "0"),
-        "bad_base_share_pct": ("%.0f" % (100.0 * bad["chain"].get("base", 0) / bad["n"])
-                               if bad.get("n") else "0"),
-        "bad_n": "%d" % bad.get("n", 0),
-        # The ADVERSARIAL cohort: GoPlus label "unsafe". It had no key, so a surface
-        # quoting it had nothing to bind to, and a guard written for it reached for
-        # `bad_n` -- an outcome-label composition count -- and enforced 47 where the
-        # benchmark reports 17 (bench/results.md:112). A number with no source of
-        # truth is worse than an unguarded one: the guard makes the error look checked.
         "fp_n": "%d" % len([r for r in alive if r.get("verdict") == "high"]),
         "adversarial_n": "%d" % len(unsafe_rows),
-        # The number the post's own title promises and never printed: how often the engine
-        # rates an actually-adversarial contract high. Both columns, because the full one
-        # leans on the liquidity check and 15 of these 17 hold under a dollar -- publishing
-        # 64.7% without 17.6% beside it is the flattering half of a pair.
+        # Keep both columns so the liquidity contribution remains visible.
         "adversarial_high_pct": _pct(
             len([r for r in unsafe_rows if r.get("verdict") == "high"]), len(unsafe_rows)),
         "adversarial_high_ablated_pct": _pct(
             len([r for r in unsafe_rows if r.get("verdict_ablated") == "high"]),
-            len(unsafe_rows)),
-        "adversarial_low_ablated_pct": _pct(
-            len([r for r in unsafe_rows if r.get("verdict_ablated") == "low"]),
             len(unsafe_rows)),
         "adversarial_high_n": "%d" % len([r for r in unsafe_rows
                                           if r.get("verdict") == "high"]),
         # The paired ablation removes liquidity and other non-contract signals.
         "dead_not_low_ablated_pct": _pct(
             len([r for r in dead if r.get("verdict_ablated") != "low"]), len(dead)),
-        # The population the false-positive rate is measured on. Every one of the 7 misses
-        # sits in the thin tail; the 150 deep-pool tokens produced none.
-        "alive_median_liq": "{:,}".format(int(_median(
-            [r.get("liquidity_usd") for r in alive
-             if r.get("liquidity_usd") is not None]))),
-        "alive_deep_n": "%d" % len([r for r in alive
-                                    if (r.get("liquidity_usd") or 0) >= 10000]),
-        "alive_deep_high_n": "%d" % len([r for r in alive
-                                         if (r.get("liquidity_usd") or 0) >= 10000
-                                         and r.get("verdict") == "high"]),
-        "alive_thin_n": "%d" % len([r for r in alive
-                                    if (r.get("liquidity_usd") or 0) < 10000]),
-        "alive_thin_high_n": "%d" % len([r for r in alive
-                                         if (r.get("liquidity_usd") or 0) < 10000
-                                         and r.get("verdict") == "high"]),
         "adversarial_sub_dollar_n": "%d" % len([r for r in unsafe_rows
                                                 if (r.get("liquidity_usd") or 0) < 1
                                                 and r.get("liquidity_usd") is not None]),
@@ -769,22 +474,11 @@ def figures():
                                             if r.get("liquidity_usd") is not None]),
         "unknown_n": "%d" % len(unknown),
         "false_block_of": "%d" % len(_false_block_population(rows)),
-        # W44: how many of the false blocks the honeypot flag still drives after E23.
-        "false_block_honeypot_n": "%d" % len([r for r in _false_block_population(rows)
-                                              if r["verdict"] in ("medium", "high")
-                                              and r.get("driver") == "honeypot"]),
         "false_block_n": "%d" % len([r for r in _false_block_population(rows)
                                      if r["verdict"] in ("medium", "high")]),
         "false_block_pct": _pct(len([r for r in _false_block_population(rows)
                                      if r["verdict"] in ("medium", "high")]),
                                 len(_false_block_population(rows))),
-        # The venue texts of 2026-09-19 say what the false-block row leaves out: an agent that
-        # follows the tool also declines every `unknown` in the same population.
-        "false_block_unknown_n": "%d" % len([r for r in _false_block_population(rows)
-                                             if r["verdict"] == "unknown"]),
-        "adversarial_base_n": "%d" % len([r for r in unsafe_rows if r.get("chain") == "base"]),
-        "adversarial_high_vanish_n": "%d" % len([r for r in unsafe_rows if r.get("verdict") == "high"
-                                                 and r.get("verdict_ablated") != "high"]),
         "centralized_high_n": "%d" % len(centralized_high),
         # W42: the centralised row by depth -- every row, with medium, unknown and the
         # contract-signals-only column beside the highs (B3) -- and the benchmark's liquid tokens
@@ -797,33 +491,21 @@ def figures():
         "named_centralised_n": "%d" % len(_named_centralised(rows)),
         "named_centralised_low_n": "%d" % len([r for r in _named_centralised(rows)
                                                if r.get("verdict") == "low"]),
-        "centralized_high_priced_n": "%d" % len([r for r in centralized_high
-                                                 if r.get("liquidity_usd") is not None]),
-        "centralized_high_sub_dollar_n": "%d" % len([r for r in centralized_high
-                                                     if r.get("liquidity_usd") is not None
-                                                     and r["liquidity_usd"] < 1]),
-        # Why the unknowns are unknown, split the way the post splits them: the simulator
-        # never indexed the token or reverted on it, versus no pool priced in an asset an
-        # independent market prices (E21).
-        "unknown_simulator_n": "%d" % len(_simulator_unknowns(unknown)),
-        "unknown_simulator_median_k": "%d" % round(_median(
-            [r.get("liquidity_usd") for r in _simulator_unknowns(unknown)
-             if r.get("liquidity_usd") is not None]) / 1000.0),
-        "unknown_unbacked_n": "%d" % len([r for r in unknown if any(
-            "priced in an asset" in str(g) for g in (r.get("gap_reasons") or []))]),
-        "maturity": _maturity() or "0",
-
     }
     if pool_both:
         out["pool_match_pct"] = "%.0f" % (100.0 * pool_same / pool_both)
+        out["pool_match_same"] = str(pool_same)
+        out["pool_match_total"] = str(pool_both)
+        out["pool_match_unverified"] = str(pool_unknown)
+        out["pool_match_why"] = ABSENT
+    else:
+        # A missing denominator excludes all numeric fields, including a zero rate.
+        out.update(pool_match_pct=ABSENT, pool_match_same=ABSENT, pool_match_total=ABSENT,
+                   pool_match_unverified=ABSENT, pool_match_why="no verified pairs")
     # A separate, cheaper measurement, merged rather than recomputed here. Keys whose value
     # is None are dropped: a missing owner_powers.json must leave the figure UNGUARDED and
     # visibly so, not guarded against the string "None".
     out.update({k: v for k, v in _owner_power_figures().items() if v is not None})
-    # Same rule for the production artifact: absent means unguarded, not guarded against None.
-    if _production_unknown_pct() is not None:
-        out["production_unknown_pct"] = _production_unknown_pct()
-        out.update(_production_window())
     out.update(_scorecard_production_row())
     return out
 
@@ -908,7 +590,7 @@ def scan(write, rewritten=None):
 # A guard whose file list is a snapshot of the day it was written stops covering the
 # project the moment the project grows.
 LIVE_CLAIM_FILES = ("README.md", "src/landing.html", "src/entry.py", "src/pages.py",
-                    "docs/EXPERIMENT_C.md", "docs/SCORECARD.md",
+                    "docs/SCORECARD.md",
                     "docs/AGENT-INTEGRATION.md",
                     "llms-install.md", "plugin/README.md",
                     "plugin/skills/vet-token/SKILL.md")
@@ -938,11 +620,7 @@ FROZEN_LOG_FILES = ("docs/DECISIONS.md", "DEVELOPMENT.md",
 # exemption written for one sentence cannot silently cover a new number somewhere else.
 # "Rejected." as a bare global substring exempted every line that happened to contain it.
 # Claims that were measured, published, and then RETRACTED. A number is not the only
-# thing that drifts: "Nobody else in this category does" was corrected on the landing
-# page, in the og:description and in the JSON-LD on 2026-09-06, and was still sitting in
-# docs/STRATEGY.md and docs/HANDOFF.md two days later -- where HANDOFF was prescribing it
-# as the "one fixed angle" for the Experiment C launch post. A retracted claim that still
-# steers the launch is worse than one nobody reads.
+# Repeating a corrected claim on a second surface is still a publication error.
 #
 # An adversarial review raised exactly this and its verifier refuted it. The verifier was
 # wrong. So the check is a grep now, not a judgement.
@@ -956,21 +634,7 @@ FROZEN_LOG_FILES = ("docs/DECISIONS.md", "DEVELOPMENT.md",
 RETRACTED_CLAIMS = (
     # (pattern, what a line saying it is WRONG looks like)
     #
-    # FIFTH survivor, found 2026-09-09 at docs/STRATEGY.md:161 -- ninety-nine lines below
-    # its own retraction, and invisible to the first version of this pattern because it
-    # omits the word "else": "Nobody in this category publishes their own recall and
-    # false-positive rates." So the pattern now keys on the two halves that make the claim
-    # false -- a universal subject, and the thing being denied is a RATE -- rather than on
-    # any particular phrasing of the subject.
-    #
-    # The distinction it has to preserve: "none of them publishes a METHOD you can re-run"
-    # is the accurate claim and appears on the landing page and in the launch draft. Only
-    # the version denying that anyone publishes a rate is false.
-    # SIXTH survivor, 2026-09-09, at docs/STRATEGY.md:307 -- the line that prescribed the
-    # launch headline: "we published our own miss rate -- nobody in this category does".
-    # The pattern above required "publish" in the sentence and this one says "does", so it
-    # passed. That is three misses from three attempts to describe the predicate.
-    #
+    # Wording variants survived the original exact-string check on 2026-09-09.
     # Matching the predicate was the mistake. What is invariant across all six survivors is
     # the SUBJECT -- a universal negative -- sitting next to either "this category" or a
     # denial about rates. `test_retracted_claim.py` pins every historical phrasing so the
@@ -1034,10 +698,7 @@ def retracted(files, window=2):
     """Occurrences of a retracted claim that are not the record of its retraction.
 
     The corrective marker is looked for over a WINDOW, not the line, for the same reason
-    `unsourced_competitor_figures` needs one: prose wraps. Both places where this claim is
-    legitimately quoted in order to retract it -- docs/EXPERIMENT_C.md:8 and the correction
-    at docs/STRATEGY.md:310 -- put the claim on one line and "is false" or "retracted" on
-    the next, and a per-line check called both of them violations.
+    for wrapped prose. The statement and its correction can span adjacent lines.
 
     Second time today that a per-line check failed on wrapped prose. The lesson is the
     cheap one: a rule about a *sentence* cannot be evaluated one *line* at a time.
@@ -1064,11 +725,6 @@ _EXEMPT_LINES = (
     # this category does", which is false and takes a commenter one minute to disprove.
     ("src/landing.html", "Hypernative"),
     ("src/landing.html", "Forta"),
-    ("docs/EXPERIMENT_C.md", "Hypernative"),
-    ("docs/EXPERIMENT_C.md", "Blockaid"),
-    ("docs/EXPERIMENT_C.md", "sensitivity /"),
-    ("docs/EXPERIMENT_C.md", "LP lock/burn detection fires on"),
-    ("docs/SCORECARD.md", "What 100 looks like"),
     # An illustrative number inside an example sentence, not a measurement: the skill
     # tells an agent to quote a signal rather than a score, and "12% sell tax" is what
     # such a quote looks like. Scoped to the one line, because the file is otherwise
@@ -1093,11 +749,8 @@ def unclaimed_percentages():
     got there. So the check is inverted -- not "does each guarded number match" but "is
     every number guarded".
 
-    Two things this catches that the keyword-gated version did not, both found the day it
-    was written: the Experiment C post said "83% of the dataset is Base" twice, when the
-    dataset is 58% Base and 83% is the 47 dead-or-adversarial tokens; and the owner-power
-    recall figures in the same post were measured on 250 Base contracts holding 3 of the
-    19 pausable ones.
+    A cohort share once appeared as a share of the entire benchmark. The guard
+    checks percentages even when the surrounding text has no familiar keywords.
     """
     by_file = {}
     for rel, pattern, key in TARGETS:
@@ -1129,9 +782,7 @@ def unclaimed_percentages():
             # before the scan closes a hole this check had from the day it was written:
             # "recall >90%" is an aim and must not track the benchmark, but "> 4.3% false
             # positives" is the SAME number inside a quoted block, and the operator test
-            # could not tell them apart -- so every figure in the X / Mastodon draft, which
-            # is one long blockquote, was silently unguarded. Found by mutating all 87
-            # percentages on the live surfaces one at a time and seeing which survived.
+            # could not tell them apart. Test quoted percentages in an isolated copy.
             line = re.sub(r"^\s*>+\s*", "", raw)
             for m in re.finditer(r"([<>\u2264\u2265~]?\s*)(\d+(?:\.\d+)?)%", line):
                 # "recall >90%" is what we aim at; it must not track results.json.
@@ -1199,9 +850,8 @@ def _cannot_fix(entry):
 
 
 # The file each key that figures() can leave out is measured in, by the key's prefix:
-# Production, owner-power and pool-match figures depend on usable measurements in these files.
-_MEASURED_IN = (("production_", "bench/production/verdicts.json"),
-                ("power_", "bench/owner_powers.json"),
+# Owner-power and pool-match figures need usable source measurements.
+_MEASURED_IN = (("power_", "bench/owner_powers.json"),
                 ("pool_match_", "bench/results.json"))
 
 
@@ -1214,8 +864,8 @@ def _advice(kind, entries):
         return ("a file TARGETS guards is gone. Restore it, or update the TARGETS entries that "
                 "name it.")
     if kind == ABSENT:
-        return ("docs/SCORECARD.md shows the form of its production row that bench/scorecard.py "
-                "is not printing now. Run `bash .github/scripts/regenerate-derived.sh "
+        return ("docs/SCORECARD.md contains a row in a form that bench/scorecard.py "
+                "does not currently emit. Run `bash .github/scripts/regenerate-derived.sh "
                 "regenerate`.")
     # Not measured. The entries name their keys; a reader needs the file to restore.
     keys = sorted({str(want)[len("not measured ("):-1] for _, _, _, want in entries})
@@ -1264,6 +914,9 @@ def main():
     print("Measured: n=%s, false positives %s%% on %s healthy tokens, unknown %s%%"
           % (vals["n"], vals["fp_pct"], vals["healthy_n"], vals["unknown_pct"]))
 
+    if vals.get("pool_match_pct") == ABSENT:
+        print("Pool identity match not measured (pool_match_pct) because there are no verified pairs.")
+
     # A retracted claim is a stale number that happens to be made of words. This scans
     # the planning documents too, which the number guard deliberately does not: those
     # files are allowed to record a figure that was later withdrawn, but not to keep
@@ -1275,7 +928,7 @@ def main():
         for rel, lineno, line in dead:
             print("  %s:%d  %s" % (rel, lineno, line))
         print("\nIt was corrected on three surfaces on 2026-09-06 and survived in four")
-        print("others for two days -- one of them prescribing it as the launch angle.")
+        print("others for two days.")
 
     unsourced = unsourced_competitor_figures(
         LIVE_CLAIM_FILES + FROZEN_LOG_FILES + ("README.md",))

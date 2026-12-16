@@ -1,4 +1,4 @@
-"""test_scorecard_production.py -- the two score items only production can answer.
+"""test_scorecard_production.py -- the two measurements only production can answer.
 
 On 2026-09-14 every test was green while the live service served 313 calls past a rate
 limiter that never limited, and the benchmark's unknown rate (cached upstreams) was half
@@ -6,11 +6,9 @@ what a live hour measured. The scorecard gained two items that read committed ar
 written by .github/workflows/production.yml. Their rules were fixed before any artifact
 existed, and these checks pin them so a first unwelcome reading cannot quietly move them:
 
-- absent, stale (more than 7 days older than the newest snapshot) or thin (fewer than 100
-  answers) is "not measured", never a score;
-- a flood that drew no 429 scores nothing for the limiter, and a batch that was served
-  scores nothing for the cap;
-- production unknown uses the benchmark's own bands.
+- missing artifacts, old observations and insufficient samples stay unmeasured
+- the report distinguishes a failed probe from one that did not run
+- the production rate uses the actual denominator and the recorded window.
 
 Run:  python tests/test_scorecard_production.py
 """
@@ -41,7 +39,7 @@ def check(name, condition, detail=""):
 
 
 def _items_with(artifacts, newest="2026-09-20"):
-    """Score with a fake production directory and a fake newest snapshot date."""
+    """Render with a fake production directory and a fake newest snapshot date."""
     tmp = tempfile.mkdtemp()
     try:
         for name, data in artifacts.items():
@@ -55,7 +53,7 @@ def _items_with(artifacts, newest="2026-09-20"):
             items, _ = scorecard.score()
         finally:
             scorecard.PRODUCTION, scorecard.newest_snapshot_date, scorecard.tests_pass = saved
-        return {name: (weight, got, note) for _dim, name, weight, got, note in items}
+        return {name: note for _source, name, note in items}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -76,37 +74,73 @@ def guards(calls_until_429=64, status=400, at="2026-09-19T06:40:00Z"):
             "batch_cap": {"ran": True, "messages": 11, "http_status": status}}
 
 
+def test_public_scorecard_only_reports_technical_evidence():
+    from unittest.mock import patch
+
+    with patch.object(scorecard, "tests_pass", return_value=(True, ["stubbed"])):
+        report = scorecard.render(*scorecard.score())
+    check("only technical evidence is generated",
+          all(term not in report.lower() for term in
+              ("maturity", "distribution channels", "| distribution |", "demand", "paying",
+               "trial intent", "## total", "| score |")))
+    check("no listing inventory or points calculator remains in the generator",
+          not any(hasattr(scorecard, name) for name in ("CHANNELS", "totals", "band")))
+    check("the report links the measurements, the method and the independent coverage checks",
+          all(ref in report for ref in ("../bench/results.md", "../bench/production/verdicts.json",
+                                        "../bench/production/guards-probe.json", "../bench/snapshots/",
+                                        "../tests/test_coverage_matrix.py", "DECISIONS.md")))
+    same, different, unverified = scorecard.benchmark_facts()["pool_counts"]
+    pool_detail = ("(%d of %d), %d unverified" % (same, same + different, unverified)
+                   if same + different else "not measured (no verified pairs)")
+    check("pool comparison discloses its denominator or the missing evidence",
+          "pool identity match" in report and pool_detail in report)
+    check("the benchmark states its Solana limit separately from production",
+          "EVM-only" in report and "Solana" in report and UNKNOWN in report)
+
+
 def test_absent_stale_and_thin_are_not_measured():
     print("\n[score] no artifact, an old one, or too few answers: not measured")
     it = _items_with({})
-    check("no verdicts file is not measured", it[UNKNOWN][1] is None, str(it[UNKNOWN]))
-    check("no guards file is not measured", it[GUARDS][1] is None, str(it[GUARDS]))
+    check("no verdicts file is not measured", it[UNKNOWN].startswith("not measured ("), str(it[UNKNOWN]))
+    check("no guards file is not measured", it[GUARDS].startswith("not measured ("), str(it[GUARDS]))
     it = _items_with({"verdicts.json": verdicts(10, 500, end="2026-09-01T00:00:00Z"),
                       "guards-probe.json": guards(at="2026-09-01T00:00:00Z")})
-    check("a verdict count older than 7 days is not measured", it[UNKNOWN][1] is None,
+    check("a verdict count older than 7 days is not measured", it[UNKNOWN].startswith("not measured ("),
           str(it[UNKNOWN]))
-    check("a guard probe older than 7 days is not measured", it[GUARDS][1] is None,
+    check("a guard probe older than 7 days is not measured", it[GUARDS].startswith("not measured ("),
           str(it[GUARDS]))
     it = _items_with({"verdicts.json": verdicts(0, 99)})
-    check("99 answers is not a production figure", it[UNKNOWN][1] is None, str(it[UNKNOWN]))
+    check("99 answers is not a production figure", it[UNKNOWN].startswith("not measured ("), str(it[UNKNOWN]))
 
 
-def test_production_unknown_uses_the_benchmark_bands():
-    print("\n[score] production unknown on the benchmark's bands")
-    for unknown, total, want in ((0, 200, 5.0), (19, 200, 4.0), (50, 200, 2.0), (60, 200, 1.0)):
+def test_production_unknown_reports_the_measured_rate():
+    for unknown, total, want in ((0, 200, "0.0"), (19, 200, "9.5"), (50, 200, "25.0"), (60, 200, "30.0")):
         it = _items_with({"verdicts.json": verdicts(unknown, total)})
-        check("%d of %d unknown scores %.1f" % (unknown, total, want),
-              it[UNKNOWN][1] == want, str(it[UNKNOWN]))
+        check("%d of %d retains the rate and dates" % (unknown, total),
+              it[UNKNOWN] == "%s%% of %d, 2026-09-12 to 2026-09-19" % (want, total), it[UNKNOWN])
 
 
-def test_a_guard_seen_failing_scores_nothing():
-    print("\n[score] a limiter that never limited, or a cap that served, earns nothing")
-    it = _items_with({"guards-probe.json": guards()})
-    check("both guards seen working score 5", it[GUARDS][1] == 5.0, str(it[GUARDS]))
-    it = _items_with({"guards-probe.json": guards(calls_until_429=None)})
-    check("75 calls with no 429 leaves only the cap", it[GUARDS][1] == 2.5, str(it[GUARDS]))
-    it = _items_with({"guards-probe.json": guards(calls_until_429=None, status=200)})
-    check("both seen failing score 0, measured", it[GUARDS][1] == 0.0, str(it[GUARDS]))
+def test_probe_checkout_is_not_the_deployed_revision():
+    probe = dict(guards(), checked_out_sha="abcdef1234567890")
+    note = _items_with({"guards-probe.json": probe})[GUARDS]
+    check("the probe identifies only its own checkout",
+          "probe checkout abcdef1 on 2026-09-19" in note and "service" not in note, note)
+
+
+def test_guard_failures_and_missing_probes_remain_distinct():
+    for calls, status in ((64, 400), (None, 400), (None, 200)):
+        note = _items_with({"guards-probe.json": guards(calls, status)})[GUARDS]
+        check("show the observed limiter and batch responses",
+              ("429 after 64 calls" if calls else "no 429 in 75 calls") in note
+              and "11 messages returned HTTP %s" % status in note, note)
+    probe = guards()
+    probe["flood"] = {"ran": False}
+    note = _items_with({"guards-probe.json": probe})[GUARDS]
+    check("a skipped limiter probe does not claim an observed failure",
+          "Limiter not measured" in note and "429" not in note and "HTTP 400" in note)
+    probe["batch_cap"] = {"ran": False}
+    note = _items_with({"guards-probe.json": probe})[GUARDS]
+    check("neither probe ran", note == "not measured (the probe did not run)")
 
 
 def test_an_open_dimension_is_stated_as_open():

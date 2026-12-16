@@ -216,6 +216,7 @@ def test_the_guard_actually_catches_the_thing():
 
 
 _PRIVATE_PUBLIC_PATHS = {
+    "docs/EXPERIMENT_C.md", "usage.txt", "usage-report.zip",
     "AGENTS.md", "CLAUDE.md", ".mcp.json", "docs/OWNER.md", "docs/STRATEGY.md",
     "docs/OPPORTUNITIES.md", "docs/HANDOFF.md", "docs/AUDIT_BRIEF.md",
     "docs/answers2.txt", "docs/OPENAI_SUBMISSION.md", "docs/BACKLOG.md", "docs/ROUNDS.md",
@@ -224,6 +225,8 @@ _PRIVATE_PUBLIC_PATHS = {
     "tests/test_backlog.py", "tests/test_rounds.py",
 }
 _PRIVATE_ORIGINAL_BLOBS = {
+    "320ce8d52723656ef0bf9ad30e396ec631b00cfd", "da6144032f1a272fb537225509ae6f472e64c7fb",
+    "777c3f983a406ffebb1f9d056581b3501fc4757b",
     "bc45cb1ececc2e33cff6944f9426fd04f2ec7d09", "6dc7b15fda606cfa864e5dc7e1538b9214381caa",
     "15dff02aa566acf2cca4ccc10248afd1c0f37d4c", "939f40e034a2faa3e6cde41b3a6d5b8ddbed8851",
     "6ba4a388d88fe24b7231428574a74ba297de1666", "0bfde42821c6189968cd32b03f758e44018f48e1",
@@ -267,6 +270,10 @@ def test_publication_boundary_keeps_controls_but_not_management():
           and _private_public_path("lead/tasks/example.md")
           and not _private_public_path("plugin/.mcp.json")
           and not _private_public_path("lead/checks.py"))
+    for name in ("docs/EXPERIMENT_C.md", "usage.txt", "usage-report.zip"):
+        ignored = subprocess.run(["git", "check-ignore", "--no-index", "-q", name], cwd=ROOT)
+        check("Private reports and drafts are excluded from staging: " + name,
+              ignored.returncode == 0 and _private_public_path(name))
 
 
 def test_public_regeneration_does_not_recreate_management_pages():
