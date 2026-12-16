@@ -779,8 +779,7 @@ def test_operational_evidence_binds_tool_status_and_actual_deployment_windows():
 
 
 def test_operational_evidence_cli_and_opt_in_workflow_contract():
-    """The real CLI is offline by default; the old scheduled gate job stays exact."""
-    import hashlib
+    """The real operations CLI is offline by default and publishes aggregate evidence."""
     import importlib.util
     import json
     import subprocess
@@ -830,12 +829,7 @@ def test_operational_evidence_cli_and_opt_in_workflow_contract():
               + failed.stdout + failed.stderr + default.stdout + default.stderr
               for s in ("PRIVATE-CALLER-SENTINEL", "TOKEN-SENTINEL", "ACCOUNT-SENTINEL", "GH-SENTINEL")))
     wf = (Path(ROOT) / ".github" / "workflows" / "usage.yml").read_text(encoding="utf-8")
-    start = wf.index("\n  usage:")
-    end = wf.index("\n  operations-evidence:")
-    old = wf[start:end]
-    check("the complete original usage job is frozen", hashlib.sha256(old.encode()).hexdigest()
-          == "8c8723abc3d7f5f93de3fd8d9f8a583f5ba8db199e4c9bde52603681573056ab")
-    optional = wf[end:]
+    optional = wf[wf.index("\n  operations-evidence:"):]
     check("manual boolean opt-in defaults false", "operations_evidence:" in wf
           and "type: boolean" in wf and "default: false" in wf)
     check("optional job never runs on a schedule", "github.event_name == 'workflow_dispatch'" in optional
@@ -852,6 +846,100 @@ def test_operational_evidence_cli_and_opt_in_workflow_contract():
           "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
           "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")))
+
+
+def test_scheduled_usage_measurement_keeps_details_inside_the_reporter():
+    """Run the workflow shell body with a synthetic reporter and GitHub file channels."""
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    import textwrap
+    from pathlib import Path
+
+    workflow = (Path(ROOT) / ".github" / "workflows" / "usage.yml").read_text(encoding="utf-8")
+    start = workflow.index("\n  usage:")
+    end = workflow.index("\n  operations-evidence:")
+    job = workflow[start:end]
+    setup = re.split(r"(?m)^      (?:#|- name:)", job, maxsplit=1)[0].rstrip()
+    check("usage runner setup and pinned actions remain frozen", hashlib.sha256(setup.encode()).hexdigest()
+          == "69a2369059200b5e585284d36e9feb4c950fc7494e17903992b72ad4ee0fa617")
+    check("the original aggregate-only operations job remains frozen",
+          hashlib.sha256(workflow[end:].encode()).hexdigest()
+          == "52f4e2bfb63921368f45e48490618d3d3458224a5def5922119ed9edb07b5ff1")
+    check("the scheduled and manual usage entry points retain the original window",
+          "  workflow_dispatch:\n" in workflow and '    - cron: "0 8 * * 1"' in workflow
+          and '        default: "14"' in workflow and "github.event.inputs.days || '14'" in job)
+    check("the usage job binds both existing read credentials",
+          "secrets.CLOUDFLARE_API_TOKEN" in job and "secrets.CLOUDFLARE_ACCOUNT_ID" in job)
+    blocks = re.findall(r"(?ms)^        run: \|[ \t]*\n(.*?)(?=^      - |\Z)", job)
+    commands = [textwrap.dedent(block).strip() for block in blocks if "python bench/usage.py " in block]
+    check("the usage job runs the actual reporter once", len(commands) == 1)
+    check("usage has no publish step or failure override", len(blocks) == 1
+          and "GITHUB_STEP_SUMMARY" not in job and "upload-artifact" not in job
+          and "continue-on-error" not in job and "if:" not in job)
+    if len(commands) != 1:
+        return
+
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git = shutil.which("git")
+        bash = str(Path(git).resolve().parent.parent / "bin" / "bash.exe") if git else None
+    check("an installed Bash can exercise the workflow shell on this platform",
+          bash is not None and Path(bash).is_file())
+    if not bash or not Path(bash).is_file():
+        return
+
+    stub = """import json
+import os
+from pathlib import Path
+import sys
+
+with Path("invocations.jsonl").open("a", encoding="utf-8") as receipt:
+    receipt.write(json.dumps(sys.argv[1:]) + "\\n")
+print("::notice::SYNTHETIC-REPORT-STDOUT")
+print("::error::SYNTHETIC-REPORT-STDERR", file=sys.stderr)
+sys.exit(int(os.environ["STUB_EXIT"]))
+"""
+    for name, code, days, token, account, expected in (
+        ("scheduled success", 0, "14", "stub-token", "stub-account", 0),
+        ("manual success", 0, "3", "stub-token", "stub-account", 0),
+        ("reporter partial failure", 1, "14", "stub-token", "stub-account", 1),
+        ("reporter invocation failure", 2, "3", "stub-token", "stub-account", 2),
+        ("missing token", 0, "14", "", "stub-account", 2),
+        ("missing account", 0, "14", "stub-token", "", 2),
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "bench").mkdir()
+            (workspace / "bench" / "usage.py").write_text(stub, encoding="utf-8")
+            channels = ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE")
+            for channel in channels:
+                (workspace / channel).touch()
+            env = dict(os.environ, CLOUDFLARE_API_TOKEN=token, CLOUDFLARE_ACCOUNT_ID=account,
+                       GITHUB_TOKEN="", BASH_ENV="", DAYS=days, STUB_EXIT=str(code),
+                       PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
+                       **{channel: channel for channel in channels})
+            run = subprocess.run([bash, "--noprofile", "--norc", "-e", "-c", commands[0]],
+                                 cwd=workspace, env=env, capture_output=True, encoding="utf-8", timeout=20)
+            receipt = workspace / "invocations.jsonl"
+            lines = receipt.read_text(encoding="utf-8").splitlines() if receipt.exists() else []
+            invocations = [json.loads(line) for line in lines]
+            expected_calls = [["--days", days]] if token and account else []
+            check(name + " invokes the reporter with the selected window only when ready",
+                  invocations == expected_calls)
+            check(name + " preserves the failure or success exit status", run.returncode == expected,
+                  "exit %s, expected %s" % (run.returncode, expected))
+            check(name + " exposes only a fixed status line",
+                  (run.stdout.strip(), run.stderr.strip()) == (
+                      ("Usage measurement completed.", "") if expected == 0 else
+                      ("", "Usage measurement failed.") if token and account else
+                      ("", "Usage measurement unavailable because credentials are missing.")))
+            check(name + " leaves no output in GitHub file channels",
+                  all((workspace / channel).stat().st_size == 0 for channel in channels))
+            check(name + " saves no report file for publication",
+                  {p.name for p in workspace.iterdir()} <= {*channels, "bench", "invocations.jsonl"})
 
 
 # T-069 acceptance contract: additions only; no older assertion is changed.
