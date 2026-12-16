@@ -48,6 +48,19 @@ def check(name, ok, detail=""):
         print("  FAIL  %s  %s" % (name, detail))
 
 
+def test_private_draft_is_outside_publication():
+    retired = "docs/EXPERIMENT_C.md"
+    tracked = subprocess.check_output(["git", "ls-files", "--", retired], cwd=ROOT)
+    check("the retired draft is untracked and protected against accidental staging",
+          not tracked and subprocess.run(["git", "check-ignore", "--no-index", "-q", retired],
+                                         cwd=ROOT).returncode == 0)
+    check("no publication reader or writer needs the draft",
+          retired not in {path for path, _, _ in pn.TARGETS}
+          and retired not in set(pn.LIVE_CLAIM_FILES + pn.FROZEN_LOG_FILES + pn.GENERATED_FILES)
+          and all(path != retired for path, _ in pn._EXEMPT_LINES))
+    check("number publication has no product score input", "maturity" not in pn.figures())
+
+
 def test_every_outward_surface_is_scanned():
     """A file a stranger reads our numbers from must be in the scanned list."""
     print("\n[W21] every surface a stranger reads is scanned")

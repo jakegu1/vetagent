@@ -76,6 +76,26 @@ def guards(calls_until_429=64, status=400, at="2026-09-19T06:40:00Z"):
             "batch_cap": {"ran": True, "messages": 11, "http_status": status}}
 
 
+def test_public_scorecard_only_reports_technical_evidence():
+    from unittest.mock import patch
+
+    with patch.object(scorecard, "tests_pass", return_value=(True, ["stubbed"])):
+        report = scorecard.render(*scorecard.score())
+    check("only technical evidence is generated",
+          all(term not in report.lower() for term in
+              ("maturity", "distribution", "demand", "paying", "trial intent", "## total", "| score |")))
+    check("no listing inventory or points calculator remains in the generator",
+          not any(hasattr(scorecard, name) for name in ("CHANNELS", "totals", "band")))
+    check("the report links the measurements, the method and the independent coverage checks",
+          all(ref in report for ref in ("../bench/results.md", "../bench/production/verdicts.json",
+                                        "../bench/production/guards-probe.json", "../bench/snapshots/",
+                                        "../tests/test_coverage_matrix.py", "DECISIONS.md")))
+    check("pool comparison discloses both matched and unverified identities",
+          "pool identity match" in report and "unverified" in report)
+    check("the benchmark states its Solana limit separately from production",
+          "EVM-only" in report and "Solana" in report and UNKNOWN in report)
+
+
 def test_absent_stale_and_thin_are_not_measured():
     print("\n[score] no artifact, an old one, or too few answers: not measured")
     it = _items_with({})
