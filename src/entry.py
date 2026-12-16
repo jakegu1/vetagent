@@ -505,6 +505,7 @@ _GAP_CLASSES = (
     # future unclassified gap, which is the same shape as not measuring it at all.
     ("score is provisional", "score provisional"),
     ("does not cover", "chain not covered"),
+    ("sell evidence conflict", "evidence conflict"),
     ("distinct-seller", "contested"),
     ("no record", "no record"),
     ("simulation failed", "simulation failed"),

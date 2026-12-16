@@ -813,8 +813,7 @@ _UPSTREAM_FAILED = "upstream request failed"
 # that had answered, while the Solana coverage gap swallowed a real outage (F1).
 _ABOUT_TOKEN = "about the token"
 
-# A data gap means exactly one of three things, and the reason string has to say which in
-# its first words. Nothing else in this engine may invent a fourth.
+# A data gap declares its cause in the first words of its reason.
 #
 #   our coverage gap       this check cannot be answered here, and no retry the caller
 #                          would make changes that -- either we do not run it at all
@@ -831,10 +830,12 @@ _ABOUT_TOKEN = "about the token"
 #                          the cure
 #   about the token        what we got back does not contain it. A finding, or the
 #                          absence of one; either way no retry closes it
+#   sell evidence conflict  returned sell observations disagree and need manual review
 #
 # `_finalize` and `_unknown_guidance` both route on these prefixes, which is why an
 # ill-fitting one is not a wording problem: it changes what the caller is told to do.
-_GAP_KINDS = (_NOT_COVERED, _UPSTREAM_FAILED, _ABOUT_TOKEN)
+_EVIDENCE_CONFLICT = "sell evidence conflict"
+_GAP_KINDS = (_NOT_COVERED, _UPSTREAM_FAILED, _ABOUT_TOKEN, _EVIDENCE_CONFLICT)
 # Every place that asks "is this gap about us or about the token?" reads this one tuple.
 # It was two copies for one day: `_finalize` learned `_NOT_COVERED` and `_unknown_guidance`
 # did not, so the first Solana fail-close told every caller "No source can see this token"
@@ -846,7 +847,7 @@ _OUR_GAP = (_UPSTREAM_FAILED, _NOT_COVERED)
 def _gap(kind, detail=""):
     """One data_gaps reason, with its meaning declared in its first words.
 
-    Every reason string in this file is built here, so no site can quietly invent a fourth
+    Every reason string in this file is built here, so no site can quietly invent a new
     kind of gap or hand a caller a prefix that contradicts what happened. The guard that
     keeps it that way is `test_every_data_gap_declares_which_of_three_things_it_is`: it
     reads this file and fails on any `"reason":` that did not come through this function.
@@ -929,19 +930,24 @@ def _driver_phrase(driver):
     return '"%s" (%s)' % (_ascii_safe(driver["name"], 60), _ascii_safe(driver["category"], 24))
 
 
-def _finalize(address, signals, evidence, data_gaps):
+def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
     """Roll everything up. Fail closed: a missing critical dimension means unknown,
     never an optimistic default.
     """
     result = {"address": address, "signals": signals, "evidence": evidence}
-    if data_gaps:
-        evidence["data_gaps"] = data_gaps
+    # A rejected recheck is reportable evidence, outside the original risk calculation.
+    reported_gaps = data_gaps
+    if recheck_gap is not None:
+        reported_gaps = [*data_gaps, recheck_gap]
+        evidence["sell_evidence_conflict"] = True
+    if reported_gaps:
+        evidence["data_gaps"] = reported_gaps
     observation = _sell_observation(evidence, data_gaps)
 
     if not any(s["category"] != "price_movement" for s in signals):
         result.update(risk_level="unknown", risk_score=0, confidence="low",
                       recommendation="Not enough data to judge. Verify the address and retry; do not act on this result.")
-        _unknown_guidance(result, data_gaps)
+        _unknown_guidance(result, reported_gaps)
         if observation:
             result["recommendation"] += " " + observation
         return result
@@ -987,7 +993,7 @@ def _finalize(address, signals, evidence, data_gaps):
     # condemned four safe-labelled tokens quoted in assets outside _ANCHORS.
     # Listed home pools with observed sells also show a market, even when none states
     # a depth. That missing depth stays a critical gap; activity cannot prove safety.
-    not_absence = ours + (_UNBACKED_REASON, _TRADED_DEPTH_REASON)
+    not_absence = ours + (_UNBACKED_REASON, _TRADED_DEPTH_REASON, _EVIDENCE_CONFLICT)
     token_side = [g for g in data_gaps
                   if g.get("dimension") in _CRITICAL_DIMENSIONS
                   and not str(g.get("reason", "")).startswith(not_absence)]
@@ -1075,7 +1081,7 @@ def _finalize(address, signals, evidence, data_gaps):
             "unknown": "Not assessed. A critical check could not be completed, so this is NOT a low-risk result and must not justify a trade. See evidence.data_gaps.",
         }[level])
     if level == "unknown":
-        _unknown_guidance(result, data_gaps)
+        _unknown_guidance(result, reported_gaps)
         # An `unknown` used to end there, and everything the engine DID find stayed in
         # signals[] where only a caller who walks the list would see it. On Solana that
         # meant a mint with a transfer hook installed and a clean mint returned the same
@@ -1153,7 +1159,10 @@ def _unknown_guidance(result, data_gaps):
               if str(g.get("reason", "")).startswith(_UPSTREAM_FAILED)]
     # Everything that is not ours is the token's. E27 gave that a prefix of its own; a reason
     # that forgot it is still read this way rather than dropped.
-    token = [g for g in critical if not str(g.get("reason", "")).startswith(_OUR_GAP)]
+    conflicts = [g for g in critical
+                 if str(g.get("reason", "")).startswith(_EVIDENCE_CONFLICT)]
+    token = [g for g in critical
+             if not str(g.get("reason", "")).startswith(_OUR_GAP + (_EVIDENCE_CONFLICT,))]
 
     # The rule the /unknown page publishes: `retry` exactly when an upstream of ours failed,
     # whatever else is missing beside it. A retry is worth making for what the outage hid,
@@ -1162,18 +1171,20 @@ def _unknown_guidance(result, data_gaps):
     # outage beside a token the simulator has no record of retried into `high` ("Nothing
     # about this token can be verified"), and three EVM outages retried into `low`. Telling
     # those callers to abstain threw the verdict away, on the half that was temporary.
+    if conflicts:
+        result.setdefault("evidence", {})["sell_evidence_conflict"] = True
     if failed:
-        result.update(unknown_kind="mixed" if (not_covered or token) else "infrastructure",
+        result.update(unknown_kind="mixed" if (not_covered or token or conflicts) else "infrastructure",
                       next_action="retry", retry_after_seconds=_RETRY_AFTER_SECONDS)
     else:
         result.update(unknown_kind="coverage", next_action="abstain")
 
     expiry = _expiry(not_covered)
-    if failed and not (not_covered or token):
+    if failed and not (not_covered or token or conflicts):
         result["recommendation"] += (" This was our upstream, not the token: retry in "
                                      "about a minute.")
         return
-    if not failed and not_covered and not token:
+    if not failed and not_covered and not (token or conflicts):
         # A chain we do not cover is the one gap no retry can close: telling a caller to
         # retry a check this tool will never run spends their one retry (the /unknown page
         # says "retry at most once") on nothing.
@@ -1190,7 +1201,7 @@ def _unknown_guidance(result, data_gaps):
             % (_not_covered_clause(not_covered),
                " (one part of it %s)" % expiry if expiry else ""))
         return
-    if not failed and not not_covered:
+    if not failed and not not_covered and not conflicts:
         # The token's alone -- or no gap at all, which `_finalize` reaches when no signal was
         # produced: then nothing here is ours to name, and the token's clause says only that
         # what came back does not settle it.
@@ -1199,13 +1210,18 @@ def _unknown_guidance(result, data_gaps):
 
     # More than one kind: a clause for each, in the order a caller acts on them.
     parts = []
+    if conflicts:
+        parts.append("Sell evidence conflict requires manual review before proceeding")
     if not_covered:
         parts.append("%s: that is our coverage, not a finding about the token%s"
                      % (_not_covered_clause(not_covered),
                         ", and one part of it %s" % expiry if expiry else ""))
     if token:
         parts.append("%s: that is about the token, not us" % _what_was_unseen(token))
-    if failed:
+    if failed and conflicts:
+        parts.append("An upstream of ours also failed, so retry in about a minute only for the "
+                     "temporary failure. Keep automated actions paused while the sell observations are reviewed")
+    elif failed:
         # No promise about the rating the retry will return, because none survived being
         # checked. "The rating will still be `unknown`" was false (the two `high`s above).
         # Its replacement, "that retry cannot make this `low` or `medium`", lasted until the
@@ -1219,6 +1235,8 @@ def _unknown_guidance(result, data_gaps):
         parts.append("An upstream of ours also failed, which is separate and temporary -- "
                      "retry in about a minute. The rest of this answer was worked out "
                      "without what it was carrying, so the retry can change any of it")
+    elif conflicts:
+        parts.append("Keep automated actions paused and do not retry to resolve conflicting evidence")
     else:
         parts.append("No retry you would make changes either, so do not retry into a trade")
     result["recommendation"] += " " + ". ".join(parts) + "."
@@ -3184,6 +3202,11 @@ def _declared_pool_sides(venue):
     return sides
 
 
+_SELL_ERROR_CONFLICT = "simulation success conflicts with a reported error"
+_SELL_SUMMARY_CONFLICT = "simulation conflicts with the upstream risk summary"
+_HOLDER_SELL_CONFLICT = "simulation conflicts with holder sell evidence"
+
+
 def _sell_evidence_issue(hp, address, chain, pool=None):
     """Check whether a response can support a verdict on the requested subject."""
     if hp is None or hp is NO_DATA or (chain and chain not in _SIMULATOR_CHAINS):
@@ -3235,29 +3258,40 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
             or any(_market_number(sim.get(key)) is None for key in ("buyTax", "sellTax"))
             or (sim.get("transferTax") is not None and _market_number(sim["transferTax"]) is None)):
         return "missing simulation evidence"
+    issues = []
     if hp.get("simulationError"):
-        return "simulation success conflicts with a reported error"
+        issues.append(_SELL_ERROR_CONFLICT)
     holder = _holder_analysis(hp)
-    if "holderAnalysis" in hp and holder is None:
-        return "missing holder sell evidence"
-    if is_honeypot is True:
-        return None
-    risk = summary.get("risk", "").lower()
-    level = _market_number(summary.get("riskLevel"))
-    if (risk == "honeypot" or level == 100 or ("riskLevel" in summary and level is None)
-            or (level is not None and (risk == "low" and not 1 <= level <= 19
-                                      or risk == "very_low" and level != 0))):
-        return "simulation conflicts with the upstream risk summary"
-    if (any("siphon" in flag["flag"].lower() for flag in (flags or ()))
-            or holder and (holder["siphoned"] or 0 < holder["holders"] == holder["failed"]
-                           or _holder_share_band(holder, (), True, sim) == "fatal")):
-        return "simulation conflicts with holder sell evidence"
-    return None
+    holder_unreadable = "holderAnalysis" in hp and holder is None
+    if holder_unreadable:
+        issues.append("missing holder sell evidence")
+    if is_honeypot is False:
+        risk = summary.get("risk", "").lower()
+        level = _market_number(summary.get("riskLevel"))
+        if (risk == "honeypot" or level == 100
+                or level is not None and (risk == "low" and not 1 <= level <= 19
+                                          or risk == "very_low" and level != 0)):
+            issues.append(_SELL_SUMMARY_CONFLICT)
+        if "riskLevel" in summary and level is None:
+            issues.append("unreadable upstream risk level")
+        if not holder_unreadable and (
+                any("siphon" in flag["flag"].lower() for flag in (flags or ()))
+                or holder and (holder["siphoned"] or 0 < holder["holders"] == holder["failed"]
+                               or _holder_share_band(holder, (), True, sim) == "fatal")):
+            issues.append(_HOLDER_SELL_CONFLICT)
+    return "; ".join(issues) or None
+
+
+def _sell_evidence_conflicts(issue):
+    conflicts = (_SELL_ERROR_CONFLICT, _SELL_SUMMARY_CONFLICT, _HOLDER_SELL_CONFLICT)
+    return [part for part in (issue or "").split("; ") if part in conflicts]
 
 
 def _sell_evidence_gap(signals, data_gaps, issue):
+    # Keep one scored warning for the response, even when several fields disagree.
+    kind = _EVIDENCE_CONFLICT if _sell_evidence_conflicts(issue) else _UPSTREAM_FAILED
     data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
-                      "reason": _gap(_UPSTREAM_FAILED, issue)})
+                      "reason": _gap(kind, issue)})
     signals.append(_sig("warn", "Sellability unverified",
                         "The sell-simulation response could not establish sellability (%s)." % issue,
                         "sellability"))
@@ -4813,6 +4847,7 @@ _UNCONFIRMED = "unconfirmed"
 
 # evidence fields kept in slim mode
 _SLIM_EVIDENCE_KEYS = (
+    "sell_evidence_conflict",
     "best_pair", "chains", "pair_age_days", "turnover_24h", "honeypot", "pool_link", "max_sell",
     # `confidence` is not here: it is a top-level field, and the copy in evidence was
     # 22 duplicate bytes on every call. Verbose still carries it.
@@ -4914,6 +4949,21 @@ def _simulator_sides_conflict(response, address, same_pool):
         if target in tokens and all(_EVM_RE.fullmatch(t) for t in tokens):
             counterparts.update(t for t in tokens if t != target)
     return len(counterparts) > 1
+
+
+def _recheck_conflict_gap(response, issue, address, chain, pool, market):
+    conflicts = _sell_evidence_conflicts(issue)
+    if not conflicts or chain not in _SIMULATOR_CHAINS:
+        return None
+    identity = _reported_simulator_identity(response)
+    if (identity["invalid_response"] or identity["chain"] != chain
+            or identity["pool"] != pool.lower()
+            or _market_address_key(response.get("token", {}).get("address")) != _market_address_key(address)
+            or _simulator_sides_conflict(response, address, market)):
+        return None
+    detail = "; ".join(conflicts) + " on the requested-pool recheck (response not adopted)"
+    return {"dimension": "sellability", "source": "honeypot.is",
+            "reason": _gap(_EVIDENCE_CONFLICT, detail)}
 
 
 def _pool_correspondence(market, response, address, searched_chain, policy_chain,
@@ -5076,6 +5126,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     displayed_market = None
     zero_estimate = None
     hp, hp_chain, requested_chain, requested_pool, scope_retry = None, None, None, None, None
+    recheck_gap = None
     adopted_response = "none"
 
     # Which chain this answer is about, recorded before anything is concluded from it.
@@ -5296,14 +5347,17 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             retry = await _fetch_json("%s&pair=%s" % (hp_url, hp_pair),
                                       mark_missing=True)
             scope_retry = {"requested_pool": hp_pair, "response": retry, "accepted": False}
+            retry_issue = _sell_evidence_issue(retry, address, hp_chain, hp_pair)
             if (retry is not None and retry is not NO_DATA
-                    and not _sell_evidence_issue(retry, address, hp_chain, hp_pair)
-                    and not _sim_failed(retry)):
+                    and not retry_issue and not _sim_failed(retry)):
                 hp = retry
                 issue = None
                 replaced = True
                 requested_pool, adopted_response = hp_pair, "retry"
                 scope_retry["accepted"] = True
+            else:
+                recheck_gap = _recheck_conflict_gap(
+                    retry, retry_issue, address, hp_chain, hp_pair, displayed_market)
 
         if unscoped:
             _our_coverage_gap(data_gaps, signals, "sellability", "honeypot.is",
@@ -5389,7 +5443,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             "An upstream was unreachable, so up to %d seconds old data was used."
             % max(a for _, a in stale), "freshness"))
 
-    result = _finalize(address, signals, evidence, data_gaps)
+    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap)
+    if recheck_gap is not None:
+        result["recommendation"] += " The requested-pool recheck was not adopted."
+        if result["risk_level"] != "unknown":
+            result["recommendation"] += " Its conflicting sell evidence needs manual review."
     _attach_network_selection(result, selection, observed_chain)
     if selection.get("status") == "different":
         result["recommendation"] = ("You requested %s. This assessment covers %s only. "

@@ -211,6 +211,9 @@ def _domain_rows(resp, query_id, since, domain_out, *, window="raw", cap=None,
                 raise ValueError("invalid projected column")
             for key in numbers:
                 _count(row[key])
+            if query_id == "Q7" and any(_count(row[key]) > _count(row["mcp_n"])
+                                        for key in ("mcp_errors", "mcp_results")):
+                raise ValueError("MCP outcome count exceeds calls")
             value = _count(row["calls"] if query_id == "Q1" else row["n"])
             if value > 0:
                 rec = domains.setdefault(schema, {"groups": 0, "count": 0})
@@ -319,7 +322,7 @@ def tool_callers(account, token, since, *, domain_out=None):
 
     "At least three calls on at least two days" -- the previous tightening -- does not
     help: sentineloracle made 1,259 requests. Volume is the one thing a crawler has in
-    abundance. Calling a tool is the thing it has no reason to do.
+    abundance. Some directories also call tools with empty arguments.
 
     The country filter was inert for a different reason than anyone thought. Every row
     reported "??", and this docstring recorded that as a fact about Analytics Engine.
@@ -359,28 +362,10 @@ def tool_callers(account, token, since, *, domain_out=None):
 
 
 def caller_profile(account, token, since, clients, *, domain_out=None):
-    """Timing and verdict spread per client -- what separates a monitor from a user.
+    """Legacy timing and result codes, aggregated across tools per declared label.
 
-    Passing "did it call a tool" was necessary and is not sufficient. A thorough MCP
-    auditor calls every tool once to check that each one answers; sasame-mcp-audit did
-    exactly that, thirteen times across all three tools. So the filter that finally
-    excluded crawlers still admits the diligent ones.
-
-    Two things separate them, and both are already recorded:
-
-    VERDICT SPREAD. A monitor re-tests the same fixed token, so it receives the same
-    verdict every time. A user asks about the token in front of them, so the verdicts
-    vary. One distinct verdict across forty calls is a health check; five distinct
-    verdicts is somebody looking things up. This costs nothing -- `verdict` has been in
-    the blob since the first version.
-
-    HOUR SPREAD. A monitor runs on a timer and its calls land in a small number of
-    repeating hours. A person or an agent works in bursts inside a waking day. Distinct
-    hours-of-day, and calls per active day, separate those without recording anything
-    about who is calling.
-
-    Neither is conclusive alone and both are free. Reported so a human can read them
-    together rather than have a threshold decide.
+    A monitor can see several discovery statuses. Different requests can all get
+    the same status. Neither spread nor timing establishes who called or why.
     """
     if not clients:
         if domain_out is not None:
@@ -439,10 +424,8 @@ def print_profile(prof, clients):
                        sorted(p["verdicts"].items(), key=lambda kv: -kv[1])[:5])
         print("  %-26s %-6d %-6d %-7d %s"
               % (client, p["n"], len(p["days"]), len(p["hours"]), vs))
-    print("  A single repeated verdict across many calls is a health check on one fixed")
-    print("  token. Varied verdicts are somebody looking different things up. Calls")
-    print("  spread evenly over many hours is a timer; clustered in few hours is a person")
-    print("  or an agent working. Neither settles it alone; read them together.")
+    print("  Profiles combine tools. Different result codes can come from a single")
+    print("  automated probe. A repeated status can cover many different requests.")
 
 
 # --------------------------------------------------------------------------------------
@@ -465,10 +448,8 @@ def print_profile(prof, clients):
 #                           collect errors; sasame-mcp-audit called all three tools
 #                           thirteen times and received a verdict on none of them
 #   4. came back         -- two distinct days. One visit is a look, not use
-#   5. asked more than   -- two distinct verdicts. A monitor re-checks one fixed token
-#      one question         and sees one verdict forever; rokmcp-collector calls
-#                           find_new_hot_pools once a day and always gets the same shape
-#
+#   5. asked more than   -- two distinct recorded values across tools. These include
+#      one question         service statuses, so this historical proxy can err either way.
 #   plus, for a client whose NAME cannot be told from ours (claude-code, curl, mozilla):
 #   at least one request from a country that is not the owner's. `_country` was broken
 #   until today, so every historical row says "??" and "??" can neither confirm nor
@@ -495,35 +476,12 @@ RULE_TEXT = (
 )
 
 
-# Tools whose response carries neither `risk_level` nor `status`. `_record_call` derives the
-# verdict as `risk_level or status or ""` (src/entry.py:728), so for these it writes an empty
-# string no matter how real the caller is.
-#
-# Verified against production on 2026-09-11: `find_new_hot_pools` answers with `count` and
-# `scanned` and no verdict field; `get_token_liquidity` answers `status: ok`;
-# `assess_token_risk` answers `risk_level`.
-#
-# The consequence is a blind spot in a frozen rule, not a bug in it. Two of the gate's six
-# clauses are "received a real verdict" and "asked about more than one thing", the second
-# counting DISTINCT verdicts. A caller whose use of this product is pool discovery cannot
-# satisfy either, on any number of days, from any country, however plainly external its name.
-# On 2026-09-11 the two clients in the data that named themselves something unmistakably not
-# ours -- `sasame-mcp-audit`, 15 calls over 3 days, and `rokmcp-collector`, 3 over 3 -- were
-# both filed under `no:` for exactly this reason, while the YES rested on untagged `curl`
-# from the owner's own Tokyo egress.
-VERDICTLESS_TOOLS = {"find_new_hot_pools"}
+# On 2026-09-11 discovery returned counts without a status. Those historical
+# blanks stand. Today _record_message records risk_level or status when present.
 
 
 def unjudgeable_callers(tools, prof):
-    """Callers that fail ONLY the verdict clauses. Pure; changes no verdict.
-
-    Deliberately narrow. A client is listed only if it would otherwise have passed: not
-    ours, named a real tool, came back on two or more days. If it fails anything else it is
-    already reported by `gate_verdict` on that ground and does not belong here.
-
-    This is E11 applied to the gate itself. "We could not judge this caller" and "this
-    caller is not a user" are different statements, and the rule can only print the second.
-    """
+    """Repeated legacy labels with no recorded result in the returned profile."""
     out = []
     for client, rec in (tools or []):
         if is_self(client):
@@ -540,38 +498,25 @@ def unjudgeable_callers(tools, prof):
             "calls": rec.get("n") or 0,
             "days": days,
             "tools": real_tools,
-            # Whether the tools it used can produce a verdict at all. If every one of them
-            # is verdictless, the silence is the instrument's; if not, it is the caller's.
-            "all_verdictless": bool(real_tools) and all(t in VERDICTLESS_TOOLS
-                                                        for t in real_tools),
         })
     return out
 
 
 def blind_spot_lines(tools, prof):
-    """The report half. Returns lines; never a verdict."""
-    rows = unjudgeable_callers(tools, prof)
-    if not rows:
-        return ["  --- what this rule cannot see ---",
-                "  Nothing: every caller that named a tool and returned on a second day",
-                "  also received a verdict, so the rule could judge all of them."]
-    lines = ["  --- what this rule cannot see ---"]
-    for r in rows:
-        lines.append("  %-26s %d calls, %d days, tools: %s%s"
-                     % (r["client"], r["calls"], r["days"], ", ".join(r["tools"]),
-                        "  <- no verdict is POSSIBLE for these tools"
-                        if r["all_verdictless"] else ""))
-    lines += [
-        "  These fail only the verdict clauses. `find_new_hot_pools` returns `count` and",
-        "  `scanned` and no verdict field, so a caller using it can never satisfy \"received",
-        "  a real verdict\" or \"more than one distinct verdict\" -- on any number of days,",
-        "  from any country, under any name.",
-        "  **The rule is frozen and this changes nothing.** It is printed because \"we could",
-        "  not judge this caller\" and \"this caller is not a user\" are different statements,",
-        "  and the rule can only print the second. Giving that tool a `status` field is the",
-        "  fix; doing it before 2026-09-18 would change the gate's own inputs in the",
-        "  direction of YES, so it is deferred to after the date on purpose (BACKLOG W28).",
+    """Explain the legacy rule even when no profile is blank."""
+    lines = [
+        "  --- how to interpret the frozen rule ---",
+        "  assess_token_risk records a risk level (including unknown).",
+        "  get_token_liquidity records a market status such as ok or unavailable.",
+        "  find_new_hot_pools records ok or partial. A probe can meet the two-value",
+        "  test with these alone. A repeated ok alone cannot, even for real use.",
+        "  Values are pooled across tools. They cannot prove separate queries or adoption.",
+        "  Blank results can include errors and older replies without a status.",
+        "  This explanation changes nothing in the historical decision.",
     ]
+    for r in unjudgeable_callers(tools, prof):
+        lines.append("  %-26s %d calls, %d days, no recorded result, tools: %s"
+                     % (r["client"], r["calls"], r["days"], ", ".join(r["tools"])))
     return lines
 
 
@@ -964,21 +909,32 @@ def main():
 
     print("\nLegacy country context: pre-fix rows can retain '??' from the old _country() failure.")
     print("V2 country: not_recorded; no current country-cardinality claim is evaluated.")
+    # Extend only the existing by-tool groups. This diagnostic never feeds the gate.
+    mcp = ("blob7 = '' AND blob1 = 'tools/call' AND NOT startsWith(blob4, 'vetagent-') "
+           "AND NOT startsWith(blob4, 'growth-os-')")
+    mcp_counts = (f", sum(if({mcp}, _sample_interval, 0)) AS mcp_n"
+                  f", sum(if({mcp}, _sample_interval, 0) * double2) AS mcp_errors"
+                  f", sum(if({mcp} AND blob3 != '', _sample_interval, 0)) AS mcp_results")
     for i, (title, col) in enumerate((("By tool", BLOB["tool"]), ("By client", BLOB["client"]),
                        ("By country", BLOB["country"]), ("By verdict", BLOB["verdict"]),
                        ("Why unknown", BLOB["why"])), 7):
         slot = "Q%d" % i
         resp = query(
-            "SELECT %s AS storage_schema, %s AS k, count() AS n FROM %s WHERE timestamp > now() - %s "
+            "SELECT %s AS storage_schema, %s AS k, count() AS n%s FROM %s WHERE timestamp > now() - %s "
             "GROUP BY storage_schema, k ORDER BY n DESC LIMIT 8"
-            % (STORAGE_SCHEMA_SQL, col, DATASET, since), account, token)
-        rs = _domain_rows(resp, slot, since, domain_out, cap=8, words=("k",))
+            % (STORAGE_SCHEMA_SQL, col, mcp_counts if slot == "Q7" else "", DATASET, since), account, token)
+        numbers = ("n", "mcp_n", "mcp_errors", "mcp_results") if slot == "Q7" else ("n",)
+        rs = _domain_rows(resp, slot, since, domain_out, cap=8, words=("k",), numbers=numbers)
         partial |= _print_query_state(domain_out[slot], title + " (bounded event groups)")
         if slot in ("Q8", "Q9"):
             print("  Legacy declared-label context only; v2 %s: not_recorded."
                   % ("client identity" if slot == "Q8" else "country"))
         if rs is None:
             continue
+        if slot == "Q7":
+            print("  Legacy MCP counts below are weighted tools/call events excluding vetagent-")
+            print("  and growth-os- prefixes. Other probes can remain. Errors include invalid")
+            print("  arguments and execution failures. Results count recorded levels or statuses.")
         for row in rs:
             schema = row["storage_schema"]
             if schema == "unsupported" or (schema == "calls-v2-io" and slot in ("Q8", "Q9")):
@@ -992,6 +948,10 @@ def main():
                 elif slot == "Q10" and row["k"] not in ("", "low", "medium", "high", "unknown", "drained", "not_found", "ok", "unavailable", "unpriced", "partial"):
                     label = "other"
             print("  %s %-28s %d events" % (schema, label[:160], _count(row["n"])))
+            if slot == "Q7" and schema == "legacy-v1" and label in (
+                    "assess_token_risk", "get_token_liquidity", "find_new_hot_pools"):
+                print("    MCP %d calls, %d errors, %d results" %
+                      (_count(row["mcp_n"]), _count(row["mcp_errors"]), _count(row["mcp_results"])))
         print("  Top returned event groups only; not whole-ingress, request or per-domain completeness.")
     return 1 if partial else 0
 

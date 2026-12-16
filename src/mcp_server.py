@@ -403,6 +403,8 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "could not be established. The discovered or alerted pool is not compared. "
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
+            "sell_evidence_conflict": {"type": "boolean", "const": True,
+                                       "description": "Independent fields in the sell-simulation response disagree and need manual review."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
             "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {
@@ -510,12 +512,12 @@ TOOLS = [
             "Identified liquidity-pool accounts are excluded when matching identities are available; "
             "otherwise the reported share may include pools. This check is unavailable on EVM.\n"
             "IMPORTANT: risk_level 'unknown' means a critical check could not be completed. "
-            "It is NOT a low-risk result and must not be used to justify a trade; "
-            "evidence.data_gaps lists exactly what was missing, and unknown_kind says whose "
-            "gap it is: 'infrastructure' and 'mixed' mean an upstream of ours failed and come "
-            "with next_action 'retry' and retry_after_seconds (in a 'mixed' answer the rest "
-            "was worked out without that upstream, so the retry can change any of it); "
-            "'coverage' comes with 'abstain'. "
+            "It is NOT a low-risk result and must not be used to justify a trade. "
+            "Read unknown_kind and evidence.data_gaps for each missing or contradictory check. "
+            "An 'infrastructure' unknown advises 'retry' once after retry_after_seconds. "
+            "A 'coverage' unknown uses 'abstain'. A 'mixed' unknown advises 'retry' only for its temporary upstream failure. "
+            "If evidence.sell_evidence_conflict is true, pause automated actions and review the conflict manually. "
+            "A retry can retrieve missing evidence. "
             "'confidence' measures how "
             "complete the input data was, not how safe the token is.\n"
             "evidence.pool_link compares the final displayed market with the source-reported "

@@ -1594,6 +1594,12 @@ async def _evidence_endpoint(surface, tool, address, chain, routes, *, verbose=T
 
     if surface == "MCP":
         request = MCPRequest("https://offline.invalid/mcp", method="POST")
+    elif surface == "POST":
+        class PostRequest(FakeRequest):
+            async def text(self):
+                return json.dumps({"address": address, "chain_hint": chain, "verbose": verbose,
+                                   **(extra or {})})
+        request = PostRequest("https://offline.invalid/assess", method="POST")
     else:
         from urllib.parse import urlencode
         path = "assess" if tool == "assess_token_risk" else "liquidity"
@@ -1965,6 +1971,104 @@ def test_t114_simulator_outage_is_a_visible_gap_without_risk_corroboration():
         asyncio.run(run())
 
 
+def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
+    from test_mcp import _a2_module, _a2_envelope
+
+    address = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    pool = "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"
+    market = next(p for p in _evidence_fixture("ds_weth.json")["pairs"]
+                  if p["pairAddress"].lower() == pool)
+    market = dict(market, traders={"h24": {"sellers": 500}})
+    simulator = {"token": {"address": address}, "chain": {"id": 1}, "pairAddress": pool,
+                 "simulationSuccess": True, "honeypotResult": {"isHoneypot": False},
+                 "simulationResult": {"buyTax": 0, "sellTax": 0, "transferTax": 0},
+                 "summary": {"risk": "low", "riskLevel": 1},
+                 "holderAnalysis": {"holders": 100, "failed": 0, "siphoned": 1}}
+    routes = {"https://api.dexscreener.com/latest/dex/tokens/" + address: ("market", 200, {"pairs": [market]}),
+              "https://api.dexscreener.com/latest/dex/search?q=WETH": ("ticker", 200, {"pairs": []}),
+              "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=1": ("sell", 200, simulator)}
+    policy = _a2_module()
+    published_schema = next(tool["outputSchema"] for tool in mcp_server.TOOLS
+                            if tool["name"] == "assess_token_risk")
+    properties = published_schema["properties"]
+    legacy_kinds = ["infrastructure", "coverage", "mixed"]
+    check("published unknown_kind keeps the closed legacy enum",
+          properties["unknown_kind"]["enum"] == legacy_kinds)
+    evidence_schema = properties["evidence"]
+    check("conflicting sell evidence adds only an optional boolean marker",
+          evidence_schema["properties"].get("sell_evidence_conflict", {}).get("type") == "boolean"
+          and "sell_evidence_conflict" not in evidence_schema.get("required", []))
+
+    async def run():
+        for surface in ("REST", "POST", "MCP"):
+            for verbose in (False, True):
+                result, calls, status = await _evidence_endpoint(
+                    surface, "assess_token_risk", address, "ethereum", routes, verbose=verbose)
+                check("holder conflict remains an unknown with its original warning and one simulator call",
+                      status == 200 and result.get("risk_level") == "unknown" and calls.count("sell") == 1
+                      and any(s["name"] == "Sellability unverified" and
+                              "holder sell evidence" in s["message"] for s in result.get("signals", [])))
+                check("holder conflict calls for manual review with no retry delay",
+                      result.get("unknown_kind") == "coverage" and result.get("next_action") == "abstain"
+                      and result["evidence"].get("sell_evidence_conflict") is True
+                      and "retry_after_seconds" not in result and "manual review" in result["recommendation"]
+                      and "retry in about a minute" not in result["recommendation"])
+                gaps = result["evidence"]["data_gaps"]
+                check("holder conflict reason remains identifiable without recording raw data",
+                      any(g["reason"] == "sell evidence conflict: simulation conflicts with holder sell evidence"
+                          for g in gaps) and entry._why_unknown(result) == "coverage|sellability:evidence conflict")
+                action = (policy.route_mcp(_a2_envelope(result)) if surface == "MCP"
+                          else policy.route_http(result))
+                check("existing client reads the legacy coverage action and abstains",
+                      action == {"action": "abstain", "reason": "coverage_requires_abstention",
+                                 "retry_after_seconds": None})
+
+
+        sell_url = next(url for url, (label, _, _) in routes.items() if label == "sell")
+        holder = "simulation conflicts with holder sell evidence"
+        summary = "simulation conflicts with the upstream risk summary"
+        error = "simulation success conflicts with a reported error"
+        cases = (
+            ("summary and holders", dict(simulator, summary={"risk": "honeypot", "riskLevel": 100}),
+             (summary, holder)),
+            ("error and holders", dict(simulator, simulationError="SELL_FAILED"), (error, holder)),
+            ("all three", dict(simulator, simulationError="SELL_FAILED",
+                               summary={"risk": "honeypot", "riskLevel": 100}), (error, summary, holder)),
+            ("summary only", {key: value for key, value in
+                              dict(simulator, summary={"risk": "honeypot", "riskLevel": 100}).items()
+                              if key != "holderAnalysis"}, (summary,)),
+            ("error only", {key: value for key, value in
+                            dict(simulator, simulationError="SELL_FAILED").items()
+                            if key != "holderAnalysis"}, (error,)),
+        )
+        reference, baseline_calls, _ = await _evidence_endpoint(
+            "MCP", "assess_token_risk", address, "ethereum", routes)
+        reference_signals = [(s["name"], s["severity"], s["category"]) for s in reference["signals"]]
+        for surface in ("REST", "POST", "MCP"):
+            for label, candidate, issues in cases:
+                custom = dict(routes, **{sell_url: ("sell", 200, candidate)})
+                result, calls, status = await _evidence_endpoint(
+                    surface, "assess_token_risk", address, "ethereum", custom)
+                gaps = result["evidence"].get("data_gaps", [])
+                reasons = [g["reason"] for g in gaps if g["dimension"] == "sellability"]
+                warnings = [s for s in result["signals"] if s["name"] == "Sellability unverified"]
+                tag = "%s %s" % (surface, label)
+                check(tag + " retains each contradiction in one conflict gap and one warn",
+                      len(reasons) == len(warnings) == 1 and reasons[0].startswith("sell evidence conflict: ")
+                      and all(issue in reasons[0] and issue in warnings[0]["message"] for issue in issues))
+                check(tag + " preserves verdict, score, signal strengths and ordered requests",
+                      status == 200 and result["risk_level"] == reference["risk_level"] == "unknown"
+                      and result["risk_score"] == reference["risk_score"] and calls == baseline_calls
+                      and [(s["name"], s["severity"], s["category"]) for s in result["signals"]] == reference_signals)
+                check(tag + " uses legacy abstention and retains the original simulator error",
+                      result.get("unknown_kind") == "coverage" and result.get("next_action") == "abstain"
+                      and result["evidence"].get("sell_evidence_conflict") is True
+                      and "retry_after_seconds" not in result
+                      and result["evidence"]["honeypot"]["simulation_error"] == candidate.get("simulationError"))
+
+    asyncio.run(run())
+
+
 def test_t086_sell_evidence_at_both_entry_points():
     print("\n[T086] explicit simulation evidence is required on both attempts")
     address = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
@@ -2002,13 +2106,13 @@ def test_t086_sell_evidence_at_both_entry_points():
         "malformed result container": dict(clean, simulationResult=[0]),
     }
     market = dict(market, traders={"h24": {"sellers": 500}})
-    async def call(surface, initial, retry, fallback=False):
+    async def call(surface, initial, retry, fallback=False, *, verbose=True):
         routes = {ds: ("market", 200, {"pairs": [] if fallback else [market]}),
                   gt: ("fallback", 200, _evidence_fixture("gt_weth_anchor_pools.json")),
                   search: ("ticker", 200, {"pairs": []}),
                   sell: ("sell", 200, initial), retry_url: ("retry", 200, retry),
                   sell + "&pair=0x7380e4a66f89e9fd4db32e6c6e9934130123ae66": ("retry", 200, retry)}
-        return await _evidence_endpoint(surface, "assess_token_risk", address, "ethereum", routes)
+        return await _evidence_endpoint(surface, "assess_token_risk", address, "ethereum", routes, verbose=verbose)
 
     async def run():
         for surface in ("MCP", "REST"):
@@ -2029,6 +2133,44 @@ def test_t086_sell_evidence_at_both_entry_points():
             check("T086 %s wrong retry venue cannot replace failure" % surface,
                   result.get("risk_level") == "unknown" and calls[-1] == "retry"
                   and any("BUY_FAILED" in g["reason"] for g in result.get("evidence", {}).get("data_gaps", [])))
+            recheck = dict(malformed["siphoned holders"], summary={"risk": "honeypot", "riskLevel": 100},
+                           simulationError="SELL_FAILED")
+            for verbose in (False, True):
+                base, base_calls, _ = await call(surface, failed, wrong_pool, verbose=verbose)
+                resumed, calls, status = await call(surface, failed, recheck, verbose=verbose)
+                ev = resumed["evidence"]
+                note = [g["reason"] for g in ev["data_gaps"] if "on the requested-pool recheck" in g["reason"]]
+                check("T086 %s verified recheck keeps all contradictions as unadopted evidence" % surface,
+                      status == 200 and len(note) == 1 and note[0].startswith("sell evidence conflict: ")
+                      and all(part in note[0] for part in ("reported error", "upstream risk summary",
+                                                          "holder sell evidence", "not adopted"))
+                      and ev.get("sell_evidence_conflict") is True and resumed.get("next_action") == "abstain")
+                check("T086 %s conflict on recheck retains the first failure, signals, score and reads" % surface,
+                      resumed["signals"] == base["signals"] and calls == base_calls
+                      and all(resumed[key] == base[key] for key in ("risk_level", "risk_score", "confidence"))
+                      and ev["honeypot"] == base["evidence"]["honeypot"]
+                      and ev["honeypot"]["simulation_error"] == "BUY_FAILED"
+                      and base["evidence"]["data_gaps"] == [
+                          gap for gap in ev["data_gaps"] if "on the requested-pool recheck" not in gap["reason"]]
+                      and (not verbose or ev["pool_link_details"]["retry"]["accepted"] is False))
+            for label, invalid in (
+                ("wrong token", dict(recheck, token={"address": "0x" + "a" * 40})),
+                ("missing token", dict(recheck, token={})),
+                ("wrong chain", dict(recheck, chain={"id": 56})),
+                ("missing chain", dict(recheck, chain={}, pair={"pair": {"address": pool}})),
+                ("wrong pool", dict(recheck, pairAddress="0x" + "c" * 40)),
+                ("missing pool", {k: v for k, v in dict(recheck, pair={"chainId": 1}).items()
+                                  if k != "pairAddress"}),
+                ("wrong second side", dict(recheck, pair={"chainId": 1, "pair": {
+                    "address": pool, "token0": address, "token1": "0x" + "a" * 40}})),
+                ("unreadable simulation", dict(recheck, simulationResult={"buyTax": 0})),
+            ):
+                rejected, calls, _ = await call(surface, failed, invalid, verbose=False)
+                ev = rejected["evidence"]
+                check("T086 %s %s cannot attribute a recheck conflict" % (surface, label),
+                      ev.get("sell_evidence_conflict") is None and calls.count("retry") == 1
+                      and any("BUY_FAILED" in g["reason"] for g in ev["data_gaps"])
+                      and not any("on the requested-pool recheck" in g["reason"] for g in ev["data_gaps"]))
             result, calls, _ = await call(surface, failed, clean)
             check("T086 %s matching retry supplies observed sell" % surface,
                   result.get("risk_level") == "low" and calls[-1] == "retry")

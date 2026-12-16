@@ -5418,8 +5418,40 @@ def test_token_2022_shapes_this_upstream_actually_sends():
           "77.77" not in json.dumps(r), "77.77 reached the answer")
 
 
+# Keep the test name cited by the original E24, E27, E31 and E33 decisions.
+def test_sell_evidence_conflicts_require_a_valid_assessed_simulation():
+    address = "0x" + "11" * 20
+    pool = "0x" + "22" * 20
+    holder_conflict = {"holders": 100, "failed": 0, "siphoned": 1}
+    hp = {"token": {"address": address}, "chain": {"id": 1}, "pairAddress": pool,
+          "simulationSuccess": True, "simulationResult": {"buyTax": 0, "sellTax": 0},
+          "honeypotResult": {"isHoneypot": False}, "holderAnalysis": holder_conflict,
+          "summary": {"risk": "honeypot", "riskLevel": 100}}
+    for label, updates, expected in (
+        ("another token", {"token": {"address": "0x" + "33" * 20}}, "response identifies another token or chain"),
+        ("another chain", {"chain": {"id": 56}}, "response identifies another token or chain"),
+        ("another pool", {"pairAddress": "0x" + "44" * 20}, "response identifies another pool"),
+        ("missing sell tax", {"simulationResult": {"buyTax": 0}}, "missing simulation evidence"),
+        ("missing verdict", {"honeypotResult": {}}, "missing simulation evidence"),
+        ("unreadable summary level", {"summary": {"risk": "low", "riskLevel": None},
+                                     "holderAnalysis": {"holders": 100, "failed": 0}},
+         "unreadable upstream risk level"),
+    ):
+        issue = risk._sell_evidence_issue(dict(hp, **updates), address, "ethereum", pool)
+        check(label + " does not inherit a conflict from unusable evidence", issue == expected, str(issue))
+    incomplete = dict(hp, holderAnalysis={})
+    gaps, signals = [], []
+    risk._sell_evidence_gap(signals, gaps, risk._sell_evidence_issue(incomplete, address, "ethereum", pool))
+    check("missing holder fields stay distinct from a confirmed summary contradiction",
+          len(signals) == len(gaps) == 1
+          and gaps[0]["reason"].startswith("sell evidence conflict: ")
+          and "missing holder sell evidence" in gaps[0]["reason"]
+          and "simulation conflicts with the upstream risk summary" in gaps[0]["reason"]
+          and "simulation conflicts with holder sell evidence" not in gaps[0]["reason"])
+
+
 def test_every_data_gap_declares_which_of_three_things_it_is():
-    """A data gap means one of three things, and the reason string has to say which.
+    """A gap declares its cause, including contradictory sell evidence.
 
     The 2026-09-20 review found the same root cause in three places at once: "we do not
     cover this", "our upstream is down" and "here is what we found about the token" are
@@ -5437,20 +5469,21 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
     was *assumed* to be a finding about the token, so a gap that forgot its prefix changed
     meaning silently, in whichever direction the omission happened to point.
 
-    So: three prefixes, named in `_GAP_KINDS`, and one constructor. This test is the thing
+    The prefixes, named in `_GAP_KINDS`, and one constructor. This test is the thing
     that keeps it true -- it reads src/risk.py and fails on any reason built any other way,
     which is the only version of this rule that survives the next person in a hurry.
     """
     import ast
-    print("\n[data gaps] every gap says which of three things it is")
+    print("\n[data gaps] every gap declares its kind")
 
     src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "risk.py")
     with open(src_path, encoding="utf-8") as f:
         source = f.read()
     tree = ast.parse(source)
 
-    check("there are exactly three kinds, and no more",
-          risk._GAP_KINDS == (risk._NOT_COVERED, risk._UPSTREAM_FAILED, risk._ABOUT_TOKEN),
+    check("only the documented gap kinds are accepted",
+          risk._GAP_KINDS == (risk._NOT_COVERED, risk._UPSTREAM_FAILED, risk._ABOUT_TOKEN,
+                              "sell evidence conflict"),
           str(risk._GAP_KINDS))
     # If one prefix began with another, "which kind is this?" would have two answers.
     check("  and no kind is a prefix of another kind",
@@ -5461,7 +5494,7 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
         rejected = False
     except ValueError:
         rejected = True
-    check("  and a fourth kind cannot be invented", rejected, "_gap accepted an unknown kind")
+    check("  and an undeclared kind cannot be invented", rejected, "_gap accepted an unknown kind")
 
     # ---- 1. every gap reason in the engine is built by the one constructor -----------
     #
@@ -5520,7 +5553,7 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
     hand_written = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            # Longer than the prefix: the three constants are the prefixes themselves.
+            # Longer than the prefix: the constants are the prefixes themselves.
             if any(node.value.startswith(k) and node.value != k for k in risk._GAP_KINDS):
                 hand_written.append("risk.py:%d  %r" % (node.lineno, node.value[:70]))
     check("no reason literal hand-writes one of the prefixes",
@@ -5576,7 +5609,11 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
     if provisional is None:
         return
 
+    conflict_prefix = "sell evidence conflict"
+    holder_conflict = []
+    risk._sell_evidence_gap([], holder_conflict, "simulation conflicts with holder sell evidence")
     atoms = {
+        "holder conflict": holder_conflict[0],
         "coverage": {"dimension": "sellability", "source": "rugcheck",
                      "reason": risk._gap(risk._NOT_COVERED,
                                          "the sell simulator does not cover solana")},
@@ -5634,6 +5671,9 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
                g.get("retry_after_seconds", "absent"))
         if got != want:
             broken["rule"].append("%s: %s, want %s" % (label, got, want))
+        marker = g.get("evidence", {}).get("sell_evidence_conflict")
+        if marker is not (True if "holder conflict" in combo else None):
+            broken["rule"].append("%s: wrong optional sell evidence conflict marker" % label)
 
         # The sentence promises what the triple says, and nothing else.
         # ("do not retry into a trade" contains "retry in", so the invitation is matched
@@ -5655,6 +5695,9 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
         if failed and "upstream" not in rec.lower():
             missing.append("the outage")
         token = [a for a in gaps if kind_of(a) == risk._ABOUT_TOKEN]
+        if "holder conflict" in combo and ("manual review" not in rec.lower()
+                                         or "evidence conflict" not in rec.lower()):
+            missing.append("the conflict and manual review")
         if token and risk._what_was_unseen(token) not in rec:
             missing.append("the token's own reason (%r)" % risk._what_was_unseen(token))
         if missing:
@@ -5682,7 +5725,9 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
         # retries came back `low` -- the rest of the answer is worked out from what the
         # outage hid). `test_what_an_outage_answer_promises_is_what_the_retry_returns` asks
         # the retry itself; this holds every combination to what that found.
-        if failed and rest and "can change any of it" not in rec:
+        if failed and "holder conflict" in combo and "only for the temporary failure" not in rec:
+            broken["rating"].append("%s: retry is not limited to the temporary failure" % label)
+        if failed and rest and "holder conflict" not in combo and "can change any of it" not in rec:
             broken["rating"].append("%s: an outage beside other gaps, and no word that the "
                                     "retry can change them" % label)
         if re.search(r"(stays|still be|remains?) `?unknown|whatever else we learn"
@@ -5738,7 +5783,7 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
 
     desc = [t for t in mcp_server_tools() if t["name"] == "assess_token_risk"][0]["description"]
     named = set()
-    for clause in desc.split(";"):
+    for clause in re.split(r"[;.]\s+", desc):
         kinds = set(re.findall(r"'(infrastructure|coverage|mixed)'", clause))
         acts = set(re.findall(r"'(retry|abstain)'", clause))
         named |= kinds
@@ -5815,7 +5860,8 @@ def test_every_data_gap_declares_which_of_three_things_it_is():
     stray = sorted(r for r in emitted if not r.startswith(risk._GAP_KINDS))
     check("  and every reason it produced opens with a declared kind",
           not stray, " | ".join(stray))
-    # All three kinds have to be represented, or the sweep proves less than it looks.
+    gaps_from({"evidence": {"data_gaps": holder_conflict}})
+    # Each kind has to be represented, or the sweep proves less than it looks.
     for kind in risk._GAP_KINDS:
         check("  the sweep produced at least one %r gap" % kind,
               any(r.startswith(kind) for r in emitted), str(sorted(emitted))[:200])
