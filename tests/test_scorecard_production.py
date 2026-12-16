@@ -89,8 +89,11 @@ def test_public_scorecard_only_reports_technical_evidence():
           all(ref in report for ref in ("../bench/results.md", "../bench/production/verdicts.json",
                                         "../bench/production/guards-probe.json", "../bench/snapshots/",
                                         "../tests/test_coverage_matrix.py", "DECISIONS.md")))
-    check("pool comparison discloses both matched and unverified identities",
-          "pool identity match" in report and "unverified" in report)
+    same, different, unverified = scorecard.benchmark_facts()["pool_counts"]
+    pool_detail = ("(%d of %d), %d unverified" % (same, same + different, unverified)
+                   if same + different else "not measured (no verified pairs)")
+    check("pool comparison discloses its denominator or the missing evidence",
+          "pool identity match" in report and pool_detail in report)
     check("the benchmark states its Solana limit separately from production",
           "EVM-only" in report and "Solana" in report and UNKNOWN in report)
 

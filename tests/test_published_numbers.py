@@ -559,11 +559,35 @@ def check_pool_match_without_a_denominator_cannot_be_published_as_zero():
         figure = target(REPORT, "pool_match_pct")
         source = os.path.join(tmp, "benchmark-for-pool-match.json")
         mirror = os.path.join(tmp, REPORT)
-        with io.open(mirror, encoding="utf-8") as f:
-            starting_copy = f.read()
+        prefix = "| Benchmark | pool identity match | "
+
+        def set_pool_row(row):
+            edit(tmp, REPORT, lambda text: re.sub(r"(?m)^" + re.escape(prefix) + r".*$", row, text))
+
+        def generated_row():
+            with patch.object(scorecard, "RESULTS", source), patch.object(
+                    scorecard, "tests_pass", return_value=(True, ["stubbed"])):
+                md = scorecard.render(*scorecard.score())
+            row, = [line for line in md.splitlines() if line.startswith(prefix)]
+            return row
+
         with patch.object(publish_numbers, "RESULTS", source):
             with io.open(source, "w", encoding="utf-8") as f:
                 json.dump(report, f)
+            missing = generated_row()
+            check("no comparable identities has an explicit reason",
+                  missing == prefix + "not measured (no verified pairs) |")
+            set_pool_row(missing)
+            for argv in ((), ("--write",)):
+                status, out = run_main(*argv)
+                check("the generated unmeasured pool row passes %r" % (argv,), status == 0, tail(out))
+            set_pool_row(missing.replace("no verified pairs", "wrong reason"))
+            check("the pool guard checks the reason for an unmeasured result", run_main()[0] == 1)
+
+            numeric = prefix + "80% (4 of 5), 0 unverified |"
+            set_pool_row(numeric)
+            with io.open(mirror, encoding="utf-8") as f:
+                starting_copy = f.read()
             check_status, check_out = run_main()
             write_status, write_out = run_main("--write")
             check("a legacy report without identities fails both publication modes as not measured",
@@ -573,8 +597,10 @@ def check_pool_match_without_a_denominator_cannot_be_published_as_zero():
             with io.open(mirror, encoding="utf-8") as f:
                 check("writing cannot replace an old pool percentage with an invented zero",
                       f.read() == starting_copy)
-            with io.open(mirror, "w", encoding="utf-8") as f:
-                f.write(starting_copy)
+            set_pool_row(prefix + "0% (0 of 0), 0 unverified |")
+            check("an invented zero must fail without a denominator",
+                  run_main()[0] == run_main("--write")[0] == 1)
+            set_pool_row(missing)
 
             paired = next(row for row in report["rows"] if row["chain"] == "base"
                           and re.fullmatch(r"0x[0-9a-f]{40}", row.get("labelled_pool") or ""))
@@ -583,6 +609,19 @@ def check_pool_match_without_a_denominator_cannot_be_published_as_zero():
             paired.update(engine_pool_id=distinct, engine_chain="base")
             with io.open(source, "w", encoding="utf-8") as f:
                 json.dump(report, f)
+            zero = generated_row()
+            check("a verified mismatch has a denominator and a zero match rate",
+                  zero == prefix + "0%% (0 of 1), %d unverified |" % (len(report["rows"]) - 1))
+            check("an unmeasured row fails once a denominator exists",
+                  run_main()[0] == run_main("--write")[0] == 1)
+            set_pool_row(zero)
+            check("the generated zero passes both publication modes",
+                  run_main()[0] == run_main("--write")[0] == 0)
+            set_pool_row(zero + "\n" + missing)
+            check("the numerical and unmeasured forms cannot coexist",
+                  run_main()[0] == run_main("--write")[0] == 1)
+            edit(tmp, REPORT, lambda text: text.replace(zero + "\n" + missing, zero))
+            set_pool_row(numeric)
             status, out = run_main("--write")
             check("a verified different pool gives a measurable zero percent",
                   status == 0 and published(tmp, figure) == "0", tail(out))
@@ -898,9 +937,17 @@ def check_each_kind_of_entry_write_cannot_fix_gets_one_line_of_advice():
         wrong = [line for line, _ in under(out, is_heading) if "bench/results.json" in line]
         check("no heading attributes every entry to bench/results.json", not wrong,
               "got %r" % wrong)
-    # Remove paired identities in memory. All pool targets must share one diagnosis.
+    # Simulate missing keys separately from an observed lack of comparable pairs.
     from unittest.mock import patch
-    with patch.object(publish_numbers, "outcome_pool_counts", return_value=(0, 0, 1)):
+    figures = publish_numbers.figures
+
+    def missing_keys():
+        values = figures()
+        for key in ("pool_match_pct", "pool_match_total"):
+            del values[key]
+        return values
+
+    with patch.object(publish_numbers, "figures", missing_keys):
         in_a_copy(every_kind, artifact=False)
 
     def one_kind(tmp):

@@ -138,15 +138,17 @@ def test_technical_measurements_are_guarded_individually():
                 continue
             match = re.search(pattern, original)
             if not match:
-                continue  # the inactive production form has separate boundary tests
+                continue  # inactive forms have separate boundary tests
             seen.add(key)
             value = "9" if match.group(1) != "9" else "8"
             with io.open(path, "w", encoding="utf-8") as handle:
                 handle.write(original[:match.start(1)] + value + original[match.end(1):])
             status, _ = publication.run_main()
             check("changing %s alone fails the public check" % key, status == 1)
-        check("both rates and counts are exercised",
-              {"fp_pct", "false_block_pct", "unknown_pct", "pool_match_pct", "pool_match_total"} <= seen)
+        pool_keys = ({"pool_match_why"} if pn.figures()["pool_match_pct"] == pn.ABSENT else
+                     {"pool_match_pct", "pool_match_same", "pool_match_total", "pool_match_unverified"})
+        check("rates and every field of the active pool row are exercised",
+              {"fp_pct", "false_block_pct", "unknown_pct"} | pool_keys <= seen)
         with io.open(path, "w", encoding="utf-8") as handle:
             handle.write(original + "\n> 97.321% of cases.\n")
         check("a new quoted percentage fails the public check", publication.run_main()[0] == 1)
