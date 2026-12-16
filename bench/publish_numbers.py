@@ -57,6 +57,7 @@ TARGETS = [
      "scorecard_production_end"),
     ("docs/SCORECARD.md", r"unknown rate \(production, served answers\) \| not measured \((.+?)\) \|",
      "scorecard_production_why"),
+    ("docs/SCORECARD.md", r"pool identity match \| not measured \((.+?)\) \|", "pool_match_why"),
     ("docs/SCORECARD.md", r"pool identity match \| ([\d.]+)%", "pool_match_pct"),
     ("docs/SCORECARD.md", r"pool identity match \| [\d.]+% \((\d+) of", "pool_match_same"),
     ("docs/SCORECARD.md", r"pool identity match \| [\d.]+% \(\d+ of (\d+)\)", "pool_match_total"),
@@ -496,6 +497,11 @@ def figures():
         out["pool_match_same"] = str(pool_same)
         out["pool_match_total"] = str(pool_both)
         out["pool_match_unverified"] = str(pool_unknown)
+        out["pool_match_why"] = ABSENT
+    else:
+        # A missing denominator excludes all numeric fields, including a zero rate.
+        out.update(pool_match_pct=ABSENT, pool_match_same=ABSENT, pool_match_total=ABSENT,
+                   pool_match_unverified=ABSENT, pool_match_why="no verified pairs")
     # A separate, cheaper measurement, merged rather than recomputed here. Keys whose value
     # is None are dropped: a missing owner_powers.json must leave the figure UNGUARDED and
     # visibly so, not guarded against the string "None".
@@ -858,8 +864,8 @@ def _advice(kind, entries):
         return ("a file TARGETS guards is gone. Restore it, or update the TARGETS entries that "
                 "name it.")
     if kind == ABSENT:
-        return ("docs/SCORECARD.md shows the form of its production row that bench/scorecard.py "
-                "is not printing now. Run `bash .github/scripts/regenerate-derived.sh "
+        return ("docs/SCORECARD.md contains a row in a form that bench/scorecard.py "
+                "does not currently emit. Run `bash .github/scripts/regenerate-derived.sh "
                 "regenerate`.")
     # Not measured. The entries name their keys; a reader needs the file to restore.
     keys = sorted({str(want)[len("not measured ("):-1] for _, _, _, want in entries})
@@ -907,6 +913,9 @@ def main():
     vals, stale, _ = scan(write=False)
     print("Measured: n=%s, false positives %s%% on %s healthy tokens, unknown %s%%"
           % (vals["n"], vals["fp_pct"], vals["healthy_n"], vals["unknown_pct"]))
+
+    if vals.get("pool_match_pct") == ABSENT:
+        print("Pool identity match not measured (pool_match_pct) because there are no verified pairs.")
 
     # A retracted claim is a stale number that happens to be made of words. This scans
     # the planning documents too, which the number guard deliberately does not: those
