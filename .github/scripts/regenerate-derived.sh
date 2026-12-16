@@ -48,9 +48,7 @@ run_generator() {
 }
 
 regenerate() {
-  # A fixed point, at most three passes: publish_numbers reads the maturity total out of
-  # docs/SCORECARD.md, which scorecard.py rewrites, so one pass in either order can leave
-  # the other a step behind.
+  # Stop when the generated technical tables and published measurements agree.
   local pass before after
   for pass in 1 2 3; do
     before=$(git diff --binary | md5sum)

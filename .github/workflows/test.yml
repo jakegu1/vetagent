@@ -104,7 +104,7 @@ jobs:
 
       # The score moves with every commit, so it belongs in the run that produces the
       # commit. It is also the check most likely to catch a stale claim elsewhere.
-      - name: Maturity scorecard
+      - name: Technical scorecard
         run: python bench/scorecard.py
 
 

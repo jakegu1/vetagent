@@ -1,14 +1,10 @@
 name: production
 
-# The maturity score has two items only production can answer -- are the abuse guards
-# working on the live service, and how often does it answer `unknown` to real calls -- and
-# it may read only what is committed, because a test regenerates it and diffs the result.
+# The technical scorecard reads committed measurements of the live abuse guards
+# and the proportion of served assessments that return `unknown`.
 # On 2026-09-14 every test was green while production served 313 calls past a rate limiter
 # that never limited, and the benchmark (cached upstreams) reported 18.2% unknown while a
 # live hour had measured 33.8%. This job observes both once a day and commits what it saw.
-#
-# It commits under the "Production probe" prefix, which tools/rounds.py and tools/owner.py
-# treat like the snapshot bot: data collection, not development.
 
 on:
   schedule:
@@ -27,8 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      # Full history: tools/owner.py and tools/rounds.py read git log, and the pages they
-      # write have to match what test.yml regenerates with fetch-depth 0.
+      # Use the same history as the checks that verify generated evidence.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -105,13 +100,8 @@ jobs:
           echo "::error::could not push the production probe after 5 attempts"
           exit 1
 
-      # This used to be an inline list -- scorecard, owner, rounds -- under a comment saying
-      # "or test.yml goes red on this bot's push". The list was one generator short: it had
-      # no publish_numbers, so c66c6be left docs/EXPERIMENT_C.md quoting a stale live rate,
-      # the third time that happened. And the comment's premise was false: a GITHUB_TOKEN
-      # push starts no workflow, so test.yml never ran on this bot's push to go red on it.
-      # Both halves are fixed at the seam: one shared list, derived and checked by
-      # tests/test_bot_commits_stay_green.py, and test.yml runs after this workflow.
+      # c66c6be skipped a generator and left a stale published rate. Use the same
+      # regeneration steps as snapshots, checked by test_bot_commits_stay_green.py.
       - name: Regenerate the pages that quote it
         if: ${{ !cancelled() && steps.observations.outcome == 'success' }}
         env:

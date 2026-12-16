@@ -403,7 +403,7 @@ applies to our own outage.</p>
 <p>The benchmark's rate is on <a href="/method">the method page</a>. Production refuses more often
 than the benchmark, because the benchmark replays cached data and cannot see live rate limits; a
 daily reading of the live rate is in
-<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the scorecard</a>.</p>
+<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the technical scorecard</a>.</p>
 """
 
 _UNKNOWN_JSONLD = """{"@context":"https://schema.org","@type":"FAQPage","url":"https://vetagent.dev/unknown",
@@ -450,7 +450,7 @@ and too drained to support a discrimination claim yet.</p>
 <p><strong>The benchmark replays cached market data.</strong> It measures the engine under ideal
 upstreams. Live answers are <code>unknown</code> more often, because free data sources rate-limit
 the shared network the service runs on; the live figure is read daily into
-<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the scorecard</a>.</p>
+<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the technical scorecard</a>.</p>
 <p><strong>The owner-power scan is incomplete.</strong> On contracts its selector list has never
 seen it finds 50.0% of the owner powers an independent oracle asserts, which is why those powers
 are disclosed and never scored.</p>
@@ -479,7 +479,7 @@ and 18 medium or high: the 20 that move to low all have a pool-age or lifecycle 
 (20 of 20), and 14 of the 38 medium-or-high answers are honeypot verdicts, which contract signals keep.
 These are the benchmark's tokens, not the tokens callers ask about, and live answers are
 <code>unknown</code> more often; the live rate is read daily into
-<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the scorecard</a>.</p>
+<a href="https://github.com/jakegu1/vetagent/blob/master/docs/SCORECARD.md">the technical scorecard</a>.</p>
 
 <h2>Where the labels come from</h2>
 <p>Two label families, from sources the engine never reads: an outcome label (a token is
