@@ -697,12 +697,6 @@
       "usable_body": false
      },
      {
-      "http_status": "429",
-      "reason": "rate_limited",
-      "transport_exit": 0,
-      "usable_body": false
-     },
-     {
       "http_status": "200",
       "reason": "ok",
       "transport_exit": 0,
@@ -715,6 +709,12 @@
    },
    {
     "attempts": [
+     {
+      "http_status": "429",
+      "reason": "rate_limited",
+      "transport_exit": 0,
+      "usable_body": false
+     },
      {
       "http_status": "200",
       "reason": "ok",
