@@ -117,6 +117,13 @@ def test_production_unknown_reports_the_measured_rate():
               it[UNKNOWN] == "%s%% of %d, 2026-09-12 to 2026-09-19" % (want, total), it[UNKNOWN])
 
 
+def test_probe_checkout_is_not_the_deployed_revision():
+    probe = dict(guards(), checked_out_sha="abcdef1234567890")
+    note = _items_with({"guards-probe.json": probe})[GUARDS]
+    check("the probe identifies only its own checkout",
+          "probe checkout abcdef1 on 2026-09-19" in note and "service" not in note, note)
+
+
 def test_guard_failures_and_missing_probes_remain_distinct():
     for calls, status in ((64, 400), (None, 400), (None, 200)):
         note = _items_with({"guards-probe.json": guards(calls, status)})[GUARDS]
