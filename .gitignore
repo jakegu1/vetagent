@@ -17,6 +17,8 @@ python_modules/
 *.token
 *.credential
 access.jsonl
+/usage.txt
+/usage-report.zip
 
 # Local credentials.
 .dev.vars

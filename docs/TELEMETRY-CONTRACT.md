@@ -1,5 +1,17 @@
 # Usage report storage domains
 
+## Who can see a report
+
+The scheduled and manual usage checks run the same measurement. Their public
+output is limited to completion or failure. They do not publish the detailed
+report as a log, job summary or artifact. The separate, opt-in operational
+check only publishes aggregate evidence.
+
+For a detailed report, run `python bench/usage.py --days 14` in a private
+terminal with authorized Analytics read access. Keep any saved output outside
+the checkout. Client-provided labels may identify integrations. A later query
+uses a new rolling window and cannot reproduce an earlier report exactly.
+
 This document describes the existing usage consumer's reporting boundary. The server writer
 is unchanged. The candidate `calls-v2-io` writer, collection format and standalone decoder are
 not enabled by this reporter. Historical data has not been rewritten or anonymized. Preparing
