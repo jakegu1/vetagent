@@ -1,15 +1,8 @@
 """test_published_numbers.py -- what we publish must equal what we measured.
 
-The product's pitch is that it publishes its own accuracy, and the reason that is worth
-anything is that a reader can check it. An external audit found those figures three
-generations stale in every place a reader meets them: the README, the landing page and
-`/llms.txt` all said 199 tokens, 11.3% false positives, 21.0% unknown and "recall not
-measurable", while the benchmark said 558, 3.5%, 17.2% and a measured recall.
-
-Nothing tied them together, so they drifted the moment the benchmark improved -- and they
-drifted in the flattering direction only by accident. A claim that cannot survive being
-checked is worse than no claim, because the whole strategy rests on models citing numbers
-they can verify.
+An audit found stale accuracy claims on the README, the landing page and the
+served machine-readable text. Compare each claim to its source measurements
+and regenerate the complete technical scorecard independently.
 
 Run:  python tests/test_published_numbers.py
 """
@@ -59,7 +52,7 @@ def check(name, ok, detail=""):
 # `scorecard.py --write` to change. These checks judge the row in every regime, against
 # synthetic artifacts in a temporary directory; the committed files are never written.
 
-PRODUCTION_ROW = "| Correctness | unknown rate (production, served answers) |"
+PRODUCTION_ROW = "| Production | unknown rate (production, served answers) |"
 NEWEST = "2026-09-20"        # the newest snapshot date the synthetic artifacts are judged by
 OLD_WINDOW = {"start": "2026-09-04T06:40:00Z", "end": "2026-09-11T06:40:00Z"}  # 9 days before
 
@@ -77,19 +70,15 @@ def rate_of(v):
 
 
 def figure_row(v, rate=None):
-    """The row carrying a figure, at the artifact's own rate unless another is given. The
-    score cell follows the benchmark's bands so the row reads like a real one; the guard
-    reads the evidence cell."""
+    """A technical observation using the artifact's rate unless overridden."""
     rate = rate or rate_of(v)
-    points = next((p for below, p in ((5, 5.0), (10, 4.0), (20, 3.0), (30, 2.0))
-                   if float(rate) < below), 1.0)
-    return "%s %.1f | 5 | %s%% of %d, %s to %s |" % (
-        PRODUCTION_ROW, points, rate, sum(v["counts"].values()),
+    return "%s %s%% of %d, %s to %s |" % (
+        PRODUCTION_ROW, rate, sum(v["counts"].values()),
         v["window_start"][:10], v["window_end"][:10])
 
 
 def not_measured_row(why):
-    return "%s — | 5 | not measured (%s) |" % (PRODUCTION_ROW, why)
+    return "%s not measured (%s) |" % (PRODUCTION_ROW, why)
 
 
 def judge(rows, v, newest=NEWEST, write=False):
@@ -225,8 +214,7 @@ def check_the_row_the_scorecard_writes_passes():
     """The seam itself: whatever bench/scorecard.py writes for an artifact, the guard accepts.
 
     46 of 160 is exactly 28.75%. The scorecard computes (46 / 160.0) * 100, which is
-    28.749999999999996 and prints 28.7; 100.0 * 46 / 160, the order
-    publish_numbers._production_unknown_pct() uses, is 28.75 and prints 28.8. A guard that
+    28.749999999999996 and prints 28.7; 100.0 * 46 / 160 is 28.75 and prints 28.8. A guard that
     computes the rate its own way rejects the scorecard's row. Any multiple of 46 of 160
     divides to the same double, so the case is scaled past the floor.
     """
@@ -264,7 +252,7 @@ def check_write():
     v = verdicts(floor // 10, floor)
     _, after = judge(figure_row(v, rate="%.1f" % (float(rate_of(v)) + 1)), v, write=True)
     check("at the floor: --write corrects a wrong rate to the artifact's %s%%" % rate_of(v),
-          "| 5 | %s%% of %d, " % (rate_of(v), floor) in after,
+          "| %s%% of %d, " % (rate_of(v), floor) in after,
           str([line for line in after.splitlines() if line.startswith(PRODUCTION_ROW)]))
 
 
@@ -272,8 +260,8 @@ def check_write():
 #
 # T-002. figures() leaves a key out when the measurement behind it is absent or unusable, on
 # purpose: "absent means unguarded, not guarded against None". scan() read vals[key]
-# directly, so with bench/production/verdicts.json moved away the first docs/EXPERIMENT_C.md
-# production target raised KeyError and nothing after it was reported. And --write returned
+# directly, so missing measurements raised KeyError before later targets were checked.
+# Also, --write returned
 # 0 whenever anything had been stale, including entries it could not rewrite and unclaimed
 # percentages it never rewrites, while .github/scripts/regenerate-derived.sh trusts that
 # status before it commits and pushes: from 2026-09-22 to 2026-09-28 every scheduled bot run
@@ -286,11 +274,9 @@ def check_write():
 # failure (recorded), so the checks after it still run.
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXPERIMENT_C = "docs/EXPERIMENT_C.md"
-# The keys figures() takes from bench/production/verdicts.json. All five go missing when the
-# artifact is absent, unreadable or empty; the last four also when it has no window dates.
-PRODUCTION_KEYS = ("production_unknown_pct", "production_n", "production_from",
-                   "production_from_md", "production_to_md")
+REPORT = "docs/SCORECARD.md"
+PRODUCTION_KEYS = ("scorecard_production_pct", "scorecard_production_n",
+                   "scorecard_production_start", "scorecard_production_end")
 
 
 def raised():
@@ -323,7 +309,7 @@ def files_main_reads():
 def in_a_copy(fn, artifact=True):
     """fn(tmp), where tmp is a temporary copy of files_main_reads() and publish_numbers.ROOT
     points at it, with publish_numbers.HERE and scorecard.PRODUCTION at its bench/ and
-    bench/production/, the two places bench/production/verdicts.json is read from. The
+    bench/production/. The
     committed artifact is copied there when `artifact` is true, and is absent otherwise.
     bench/results.json is read where it is (publish_numbers.RESULTS is fixed at import) and
     never written. Every patched global is restored and the copy removed, whatever fn does."""
@@ -386,9 +372,8 @@ def target(rel, key):
 
 
 def production_targets():
-    """The docs/EXPERIMENT_C.md targets on the five production keys."""
-    return [t for t in publish_numbers.TARGETS
-            if t[0] == EXPERIMENT_C and t[2] in PRODUCTION_KEYS]
+    """The measured form of the production row, separate from the missing reason."""
+    return [t for t in publish_numbers.TARGETS if t[0] == REPORT and t[2] in PRODUCTION_KEYS]
 
 
 def label(t):
@@ -494,36 +479,22 @@ def check_the_current_tree_passes_in_both_modes():
 def check_a_missing_production_artifact_is_reported():
     print("\n[not measured] bench/production/verdicts.json absent where the module reads it")
     targets = production_targets()
-    check("docs/EXPERIMENT_C.md has 7 targets on the 5 production keys",
-          len(targets) == 7 and set(t[2] for t in targets) == set(PRODUCTION_KEYS),
-          "%d targets on %s" % (len(targets), sorted(set(t[2] for t in targets))))
-    keys = set(publish_numbers.figures())
+    check("the rate, denominator and both window dates have guards",
+          len(targets) == len(PRODUCTION_KEYS) and {t[2] for t in targets} == set(PRODUCTION_KEYS))
 
     def run(tmp):
-        dropped = keys - set(publish_numbers.figures())
-        check("figures() leaves out exactly the 5 production keys, with no placeholder",
-              dropped == set(PRODUCTION_KEYS), "left out %s" % sorted(dropped))
-        stale, err = scan_entries(write=False)
-        check("scan(write=False) returns without raising", err is None, err)
-        for t in targets:
-            check("one entry for %s, expected `not measured`, naming the key" % label(t),
-                  not_measured(entries(stale, t), t[2]), err or "got %r" % entries(stale, t))
-        # The two docs/SCORECARD.md production targets use ABSENT and a reason, not a missing
-        # key, and keep the rule they have today: the row bench/scorecard.py writes for a
-        # missing artifact passes, and a figure row fails on the form that must be absent.
         why = scorecard.production_verdicts()[2]
-        rows = [t for t in publish_numbers.TARGETS if t[0] == "docs/SCORECARD.md"
-                and t[2] in ("scorecard_production_pct", "scorecard_production_why")]
+        rows = targets + [target(REPORT, "scorecard_production_why")]
         set_production_row(tmp, not_measured_row(why))
         stale, err = scan_entries(write=False)
         got = [s for t in rows for s in entries(stale, t)]
         check("docs/SCORECARD.md `not measured (%s)` is accepted, as today" % why,
-              len(rows) == 2 and err is None and not got, err or "got %r" % got)
+              len(rows) == 5 and err is None and not got, err or "got %r" % got)
         set_production_row(tmp, figure_row(verdicts(20, 200)))
         stale, err = scan_entries(write=False)
         got = {t[2]: [s[3] for s in entries(stale, t)] for t in rows}
         check("docs/SCORECARD.md with a figure row: expected absent, and the reason, as today",
-              err is None and got == {"scorecard_production_pct": [publish_numbers.ABSENT],
+              err is None and got == {**{k: [publish_numbers.ABSENT] for k in PRODUCTION_KEYS},
                                       "scorecard_production_why": [why]},
               err or "got %r" % got)
     in_a_copy(run, artifact=False)
@@ -538,6 +509,7 @@ def check_any_missing_key_is_reported():
     real = publish_numbers.figures
 
     def run(tmp):
+        set_production_row(tmp, figure_row(verdicts(20, 200)))
         before = [published(tmp, t) for t in targets]
         stale, err = scan_entries(write=False)
         check("scan(write=False) returns without raising", err is None, err)
@@ -560,20 +532,17 @@ def check_any_missing_key_is_reported():
 
 @recorded
 def check_check_mode_names_what_is_not_measured():
-    print("\n[not measured] check mode, with bench/production/verdicts.json absent")
-
+    print("\n[not measured] missing owner-power measurement in the public method")
     def run(tmp):
+        os.remove(os.path.join(tmp, "bench", "owner_powers.json"))
         status, out = run_main()
         check("check mode returns 1, with no traceback",
               status == 1 and "Traceback" not in out, "returned %r: %s" % (status, tail(out)))
-        for key in PRODUCTION_KEYS:
-            n = len([t for t in production_targets() if t[2] == key])
-            named = [line for line in out.splitlines() if EXPERIMENT_C in line
-                     and "not measured" in line and re.search(r"\b%s\b" % key, line)]
-            check("the output names %s and %s for each of its %d target(s)"
-                  % (EXPERIMENT_C, key, n), n > 0 and len(named) >= n,
-                  "%d line(s) name them" % len(named))
-    in_a_copy(run, artifact=False)
+        for rel, _, key in publish_numbers.TARGETS:
+            if key.startswith("power_"):
+                check("the report identifies the unmeasured key and surface",
+                      any(rel in line and "not measured (%s)" % key in line for line in out.splitlines()))
+    in_a_copy(run)
 
 
 @recorded
@@ -587,9 +556,9 @@ def check_pool_match_without_a_denominator_cannot_be_published_as_zero():
         row.pop("engine_pool_id", None)
 
     def run(tmp):
-        figure = target(EXPERIMENT_C, "pool_match_pct")
+        figure = target(REPORT, "pool_match_pct")
         source = os.path.join(tmp, "benchmark-for-pool-match.json")
-        mirror = os.path.join(tmp, EXPERIMENT_C)
+        mirror = os.path.join(tmp, REPORT)
         with io.open(mirror, encoding="utf-8") as f:
             starting_copy = f.read()
         with patch.object(publish_numbers, "RESULTS", source):
@@ -799,12 +768,9 @@ def set_figure(t, text, value):
 
 
 def only_what_write_cannot_fix(tmp):
-    """In a copy without bench/production/verdicts.json (in_a_copy(fn, artifact=False)), put
-    docs/SCORECARD.md's production row in the form bench/scorecard.py prints for a missing
-    artifact, as check_a_missing_production_artifact_is_reported does. Every entry left is then a
-    figure with no measurement. Without this the row still gives the committed reason, which
-    differs from the one for a missing artifact, and --write rewrites that."""
+    """Keep the production row correct, then remove the separate method measurement."""
     set_production_row(tmp, not_measured_row(scorecard.production_verdicts()[2]))
+    os.remove(os.path.join(tmp, "bench", "owner_powers.json"))
 
 
 @recorded
@@ -907,7 +873,7 @@ def check_each_kind_of_entry_write_cannot_fix_gets_one_line_of_advice():
     # Each kind, and what its line has to name: the measurement file the missing keys come from;
     # the TARGETS pattern to update if the sentence is not restored; nothing prescribed; and the
     # command that regenerates docs/SCORECARD.md in the form bench/scorecard.py prints now.
-    says = (("not measured", "bench/production/verdicts.json"), ("pattern not found", "TARGETS"),
+    says = (("not measured", "bench/results.json"), ("pattern not found", "TARGETS"),
             ("file missing", ""), ("absent", REGENERATE))
 
     def every_kind(tmp):
@@ -932,7 +898,10 @@ def check_each_kind_of_entry_write_cannot_fix_gets_one_line_of_advice():
         wrong = [line for line, _ in under(out, is_heading) if "bench/results.json" in line]
         check("no heading attributes every entry to bench/results.json", not wrong,
               "got %r" % wrong)
-    in_a_copy(every_kind, artifact=False)
+    # Remove paired identities in memory. All pool targets must share one diagnosis.
+    from unittest.mock import patch
+    with patch.object(publish_numbers, "outcome_pool_counts", return_value=(0, 0, 1)):
+        in_a_copy(every_kind, artifact=False)
 
     def one_kind(tmp):
         stale_figure(tmp)
@@ -1127,10 +1096,9 @@ def check_benchmark_reproduction_guidance_is_current():
               ast.Attribute(value=ast.Name(id="timezone", ctx=ast.Load()), attr="utc", ctx=ast.Load())))
     clock = datetime(*(ast.literal_eval(n) for n in value.args),
                      tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
-    for rel in ("README.md", "docs/EXPERIMENT_C.md"):
-        with io.open(os.path.join(REPO, rel), encoding="utf-8") as f:
-            errors = _benchmark_recipe_errors(f.read(), clock)
-        check("%s has truthful current reproduction guidance" % rel, not errors, str(errors))
+    with io.open(os.path.join(REPO, "README.md"), encoding="utf-8") as f:
+        errors = _benchmark_recipe_errors(f.read(), clock)
+    check("README.md has truthful current reproduction guidance", not errors, str(errors))
     fence = chr(96) * 3
     sample = ("<!-- benchmark-reproduction:current:start -->\n" + clock + "\n" + fence
               + "bash\npython bench/run_benchmark.py --replay\n" + fence + "\n"
@@ -1156,17 +1124,8 @@ def main():
         print("bench/results.json missing -- run bench/run_benchmark.py first")
         return 1
 
-    # W23. The maturity total's only source is docs/SCORECARD.md, which is generated and
-    # was guarded by nobody -- so a stale scorecard made every copy of the total agree on
-    # a number that had stopped being true, and this very script reported success.
-    #
-    # Not hypothetical: when this check was added the committed file said "test_risk.py
-    # 272 passed" against a real 277, "test_mcp.py 73" against 80, and "6 of 180 days" of
-    # archive against 7. The total still rounded to 55, which is luck, not design.
-    #
-    # tests/test_rounds.py has applied exactly this to docs/ROUNDS.md for weeks. The
-    # scorecard, the more load-bearing of the two, never got it.
-    #
+    # W23. Regeneration also checks figures without a dedicated regex, including
+    # suite counts, archive dates, guard observations and all coverage cells.
     # Text mode on both sides: the committed file is CRLF under git autocrlf and the
     # generator writes LF, so a bytes comparison would fail everywhere and get deleted.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
@@ -1179,8 +1138,7 @@ def main():
     scorecard_stale = have.strip() != want.strip()
     if scorecard_stale:
         print("\ndocs/SCORECARD.md is NOT what bench/scorecard.py produces.")
-        print("The maturity total is read from that file, so every copy of it is")
-        print("currently agreeing with a number the generator no longer computes.")
+        print("The committed technical measurements differ from the generator.")
         print("Regenerate: python bench/scorecard.py --write")
 
     vals, stale, _ = publish_numbers.scan(write=False)

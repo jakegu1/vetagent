@@ -12,13 +12,8 @@ file list frozen on its authoring day stops covering the project the moment it g
 
 **Every number inside a markdown blockquote was silently unguarded**, because the
 blockquote marker `>` is indistinguishable from a "greater than" and the guard skips
-comparisons on purpose ("recall >90%" is an aim, not a measurement). The X / Mastodon
-draft is one long blockquote, so the shortest, most-copied version of the launch post was
-the least protected thing in the repository.
-
-This test is the standing version of that sweep. It does not re-mutate on every run --
-that costs a subprocess per number -- it asserts the two structural properties that made
-the holes possible, plus a spot mutation on the surface that matters most.
+comparisons on purpose. A quoted percentage must remain visible to the guard.
+Mutate real figures only in an isolated copy of the publication inputs.
 
 Run: python tests/test_number_coverage.py
 """
@@ -124,62 +119,38 @@ def test_a_blockquote_does_not_hide_a_number():
     body = src.split("def unclaimed_percentages(")[-1].split("\ndef ")[0]
     check("the scan strips a leading blockquote marker before testing for an operator",
           re.search(r'sub\(r"\^\\s\*>\+\\s\*"', body) is not None,
-          "without this every figure in the X / Mastodon draft is unguarded")
+          "without this a quoted figure can bypass the scan")
 
 
-def test_the_shortest_draft_is_actually_guarded():
-    """The most-copied version of the post, mutated for real -- four subprocesses.
+def test_technical_measurements_are_guarded_individually():
+    import test_published_numbers as publication
 
-    Spot-checked rather than swept: this is the surface where an unguarded number does
-    the most damage per character, and it is the one that was completely unprotected.
-    """
-    print("\n[W21] the X / Mastodon draft, mutated number by number")
-    rel = "docs/EXPERIMENT_C.md"
-    path = os.path.join(ROOT, rel)
-    orig = io.open(path, encoding="utf-8").read()
-    # The bytes, for the restore. `orig` is text read with universal newlines, so writing it
-    # back turned a Windows checkout's CRLF into LF: every local run left this file modified,
-    # a side effect everyone learned to restore by hand and nobody could tell apart from a
-    # mutation left behind. lead/checks.py fails a run that modifies a tracked file.
-    with io.open(path, "rb") as f:
-        raw = f.read()
-    try:
-        a = orig.index("## The short version")
-        b = orig.index("## Hacker News")
-    except ValueError:
-        check("the short version exists", False, "section headings moved")
-        return
-
-    # Every number in the quoted post, counts as well as percentages: the post as sent on
-    # 2026-09-19 carries two percentages and three counts ("Of 17", "rates 10", "15 of those"),
-    # and a count read off the wrong cohort is the same error as a wrong percentage. Links and
-    # "$1"-style thresholds are not measurements and are left alone.
-    nums, pos = [], a
-    for line in orig[a:b].splitlines(True):
-        if line.startswith(">") and "http" not in line:
-            for m in re.finditer(r"(?<![\w.$/-])(\d+(?:\.\d+)?)(?![\w/-])", line):
-                nums.append((pos + m.start(1), m.group(1)))
-        pos += len(line)
-    check("the draft has numbers to guard", len(nums) >= 3, "%d found" % len(nums))
-
-    caught = 0
-    try:
-        for off, val in nums:
-            mutated = orig[:off] + ("9.9" if val != "9.9" else "8.8") + orig[off + len(val):]
-            io.open(path, "w", encoding="utf-8", newline="").write(mutated)
-            r = subprocess.run([sys.executable, "bench/publish_numbers.py"],
-                               cwd=ROOT, capture_output=True, encoding="utf-8",
-                               errors="replace")
-            if r.returncode != 0:
-                caught += 1
-            else:
-                print("       MISSED %s -- unguarded in the shortest draft" % val)
-    finally:
-        with io.open(path, "wb") as f:
-            f.write(raw)
-
-    check("every number in it fails the build when changed", caught == len(nums),
-          "%d of %d caught" % (caught, len(nums)))
+    def mutate(tmp):
+        rel = "docs/SCORECARD.md"
+        path = os.path.join(tmp, rel)
+        with io.open(path, encoding="utf-8") as handle:
+            original = handle.read()
+        status, _ = publication.run_main()
+        check("the unmodified copy passes before mutation", status == 0)
+        seen = set()
+        for file, pattern, key in pn.TARGETS:
+            if file != rel:
+                continue
+            match = re.search(pattern, original)
+            if not match:
+                continue  # the inactive production form has separate boundary tests
+            seen.add(key)
+            value = "9" if match.group(1) != "9" else "8"
+            with io.open(path, "w", encoding="utf-8") as handle:
+                handle.write(original[:match.start(1)] + value + original[match.end(1):])
+            status, _ = publication.run_main()
+            check("changing %s alone fails the public check" % key, status == 1)
+        check("both rates and counts are exercised",
+              {"fp_pct", "false_block_pct", "unknown_pct", "pool_match_pct", "pool_match_total"} <= seen)
+        with io.open(path, "w", encoding="utf-8") as handle:
+            handle.write(original + "\n> 97.321% of cases.\n")
+        check("a new quoted percentage fails the public check", publication.run_main()[0] == 1)
+    publication.in_a_copy(mutate)
 
 
 def main():

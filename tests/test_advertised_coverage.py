@@ -360,24 +360,14 @@ class _LandingDemo(HTMLParser):
 
 # --------------------------------------------------------------------- tests
 
-def test_current_channel_claims_preserve_history_and_denominator():
-    channels = dict(scorecard.CHANNELS)
-    check("Smithery has no current listing credit after the observed 404",
-          channels.get("Smithery") is False)
-    check("PulseMCP has no current credit while its listing cannot be verified",
-          channels.get("PulseMCP (auto-synced from registry)") is False)
-    check("unverified channels stay in the original denominator",
-          len(channels) == 13 and sum(v is not None for v in channels.values()) == 12)
-    check("the independently observed remote directory receives listing credit",
-          channels.get("awesome-remote-mcp-servers (punkpeye)") is True)
+def test_public_links_and_coverage_are_independent_of_directory_listings():
     for path in ("README.md", "src/landing.html"):
         check(path + ": no dead Smithery invitation or badge", "smithery.ai" not in read(path))
-    check("historical listing record remains dated, not erased",
-          "2026-09-08" in read("bench/scorecard.py") and
-          "Published Sep 7, 2026" in read("bench/scorecard.py"))
-    source = read("bench/scorecard.py")
-    check("current status distinguishes an observed 404 from unverified history",
-          "404" in source and "historical listing" in source and "not currently verified" in source)
+    report = read("docs/SCORECARD.md")
+    check("the scorecard publishes chain coverage without listing claims",
+          "## Risk dimension coverage" in report and "| Channel | Listed |" not in report)
+    check("unverified directories cannot be presented as current listings",
+          all(name not in report for name in ("Smithery", "PulseMCP")))
 
 
 def test_registry_description_states_the_approved_chain_boundary():
