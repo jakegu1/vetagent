@@ -13,7 +13,7 @@ Regenerate with `python bench/scorecard.py --write`. See the [technical decision
 | Benchmark | dead cohort for recall | 30 cases (minimum 20, met) |
 | Benchmark | pool identity match | 60% (313 of 521), 55 unverified |
 | Production | unknown rate (production, served answers) | 92.8% of 629, 2026-12-09 to 2026-12-16 |
-| Production | production guards observed live | Limiter 429 after 61 calls · batch 11 messages returned HTTP 400 · service 127ab7f on 2026-12-16 |
+| Production | production guards observed live | Limiter 429 after 61 calls · batch 11 messages returned HTTP 400 · probe checkout 127ab7f on 2026-12-16 |
 | Archive | dates with pool files | 105 through 2026-12-16 |
 | Coverage | checks by advertised chain | 39 / 72 applicable cells |
 

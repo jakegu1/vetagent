@@ -272,7 +272,7 @@ def _guard_observations():
             limiter = "no 429 in %s calls" % flood["calls"]
     if cap.get("ran") and cap.get("http_status") is not None:
         batch = "%s messages returned HTTP %s" % (cap.get("messages", "?"), cap["http_status"])
-    return "Limiter %s · batch %s · service %s on %s" % (
+    return "Limiter %s · batch %s · probe checkout %s on %s" % (
         limiter, batch, str(probe.get("checked_out_sha") or "?")[:7], str(probe["probed_at"])[:10])
 
 
