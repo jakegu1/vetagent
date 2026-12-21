@@ -1,14 +1,8 @@
 {
  "collapsed_paths": [],
- "date": "2026-12-20",
+ "date": "2026-12-21",
  "failures": [],
  "history": [
-  {
-   "collapsed_paths": [],
-   "date": "2026-11-18",
-   "status": "green",
-   "unobserved_sources": []
-  },
   {
    "collapsed_paths": [],
    "date": "2026-11-19",
@@ -190,6 +184,14 @@
    "date": "2026-12-20",
    "status": "green",
    "unobserved_sources": []
+  },
+  {
+   "collapsed_paths": [],
+   "date": "2026-12-21",
+   "status": "blind",
+   "unobserved_sources": [
+    "ethereum-rpc"
+   ]
   }
  ],
  "probe_diagnostics": {
@@ -697,6 +699,12 @@
       "usable_body": false
      },
      {
+      "http_status": "429",
+      "reason": "rate_limited",
+      "transport_exit": 0,
+      "usable_body": false
+     },
+     {
       "http_status": "200",
       "reason": "ok",
       "transport_exit": 0,
@@ -709,12 +717,6 @@
    },
    {
     "attempts": [
-     {
-      "http_status": "429",
-      "reason": "rate_limited",
-      "transport_exit": 0,
-      "usable_body": false
-     },
      {
       "http_status": "200",
       "reason": "ok",
@@ -933,7 +935,9 @@
   },
   "version": 1
  },
- "status": "green",
- "unobserved_probes": 0,
- "unobserved_sources": []
+ "status": "blind",
+ "unobserved_probes": 1,
+ "unobserved_sources": [
+  "ethereum-rpc"
+ ]
 }
