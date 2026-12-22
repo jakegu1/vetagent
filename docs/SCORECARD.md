@@ -12,8 +12,8 @@ Regenerate with `python bench/scorecard.py --write`. See the [technical decision
 | Benchmark | unknown rate (benchmark, cached upstreams) | 20.7% of 576 |
 | Benchmark | dead cohort for recall | 30 cases (minimum 20, met) |
 | Benchmark | pool identity match | 60% (313 of 521), 55 unverified |
-| Production | unknown rate (production, served answers) | 95.8% of 874, 2026-12-14 to 2026-12-21 |
-| Production | production guards observed live | Limiter 429 after 61 calls · batch 11 messages returned HTTP 400 · probe checkout 9369987 on 2026-12-21 |
+| Production | unknown rate (production, served answers) | 94.9% of 900, 2026-12-15 to 2026-12-22 |
+| Production | production guards observed live | Limiter 429 after 73 calls · batch 11 messages returned HTTP 400 · probe checkout ce570cf on 2026-12-22 |
 | Archive | dates with pool files | 111 through 2026-12-22 |
 | Coverage | checks by advertised chain | 39 / 72 applicable cells |
 
