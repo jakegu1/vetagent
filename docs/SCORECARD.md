@@ -14,7 +14,7 @@ Regenerate with `python bench/scorecard.py --write`. See the [technical decision
 | Benchmark | pool identity match | 60% (313 of 521), 55 unverified |
 | Production | unknown rate (production, served answers) | 94.9% of 900, 2026-12-15 to 2026-12-22 |
 | Production | production guards observed live | Limiter 429 after 73 calls · batch 11 messages returned HTTP 400 · probe checkout ce570cf on 2026-12-22 |
-| Archive | dates with pool files | 111 through 2026-12-22 |
+| Archive | dates with pool files | 112 through 2026-12-23 |
 | Coverage | checks by advertised chain | 39 / 72 applicable cells |
 
 ## How to read the evidence
