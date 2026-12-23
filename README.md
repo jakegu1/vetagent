@@ -8,6 +8,8 @@
 [![MCP registry](https://img.shields.io/badge/MCP%20registry-dev.vetagent%2Fvetagent-slategray)](https://registry.modelcontextprotocol.io/)
 [![vetagent MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/dev.vetagent/vetagent/badges/score.svg)](https://glama.ai/mcp/connectors/dev.vetagent/vetagent)
 [![License: MIT](https://img.shields.io/badge/License-MIT-slategray)](LICENSE)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jakegu1-vetagent-2e360737/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jakegu1-vetagent-2e360737)
+
 
 **A pre-trade safety check for AI agents.** Before an agent buys, holds, or recommends
 a token, it calls VetAgent and gets an actionable verdict — `low` / `medium` / `high` /
