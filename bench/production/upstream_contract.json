@@ -1,14 +1,8 @@
 {
  "collapsed_paths": [],
- "date": "2026-12-22",
+ "date": "2026-12-23",
  "failures": [],
  "history": [
-  {
-   "collapsed_paths": [],
-   "date": "2026-11-20",
-   "status": "green",
-   "unobserved_sources": []
-  },
   {
    "collapsed_paths": [],
    "date": "2026-11-21",
@@ -190,6 +184,12 @@
   {
    "collapsed_paths": [],
    "date": "2026-12-22",
+   "status": "green",
+   "unobserved_sources": []
+  },
+  {
+   "collapsed_paths": [],
+   "date": "2026-12-23",
    "status": "green",
    "unobserved_sources": []
   }
