@@ -8177,6 +8177,101 @@ def test_batch_incomplete_original_market_listing_never_suggests_alternatives():
           "market_alternatives" not in answer and answer["market_selection"]["reason"] == "source_unavailable", str(answer))
 
 
+def _t26122733_unpriced(chain, expected_suffix, *, hint=None, reported=1, adverse=False,
+                         condition="depth", other_chain=None, status=200):
+    """Observe the real fetch and cache boundaries, including the no-hint path."""
+    report = _t092_report()
+    report["chain"]["id"] = reported
+    if adverse:
+        report["honeypotResult"]["isHoneypot"] = True
+        report["simulationResult"]["sellTax"] = 100
+        report["summary"] = {"risk": "honeypot", "riskLevel": 100}
+    with _t091_runtime(chain, hp_body=report, hp_status=status) as state:
+        pairs = state["market"]["pairs"]
+        if condition == "empty":
+            pairs.clear()
+        elif condition == "price":
+            pairs[0]["priceUsd"] = "0"
+        elif condition == "zero":
+            pairs[0]["liquidity"] = {"usd": 0}
+        else:
+            pairs[0]["liquidity"] = None
+        if other_chain:
+            pairs.append(dict(pairs[0], chainId=other_chain, pairAddress="0x" + "cd" * 20))
+        with patch.object(risk, "_cache_get", wraps=risk._cache_get) as reads, \
+                patch.object(risk, "_cache_put", wraps=risk._cache_put) as writes:
+            answer = run(risk.assess(state["address"], hint, verbose=True))
+
+    expected = [] if expected_suffix is None else [
+        "https://api.honeypot.is/v2/IsHoneypot?address=" + state["address"] + expected_suffix]
+    calls = [url for kind, url in state["requests"] if kind.startswith("sell")]
+    cache_reads = [c.args[0] for c in reads.await_args_list if "honeypot.is" in c.args[0]]
+    cache_writes = [c.args[0] for c in writes.await_args_list if "honeypot.is" in c.args[0]]
+    case = "%s %s %s" % (chain, condition, "adverse" if adverse else "clean")
+    check("T26122733 sell request and cache use the same expected scope " + case,
+          calls == cache_reads == expected and cache_writes == (expected if status == 200 else []))
+    check("T26122733 no added owner read, retry or live I/O " + case,
+          "bytecode" not in state["cache_reads"] and not any(k == "rpc" for k, _ in state["requests"])
+          and not state["sleeps"] and not state["blocked"])
+    return answer
+
+
+def test_t26122733_unpriced_market_scopes_the_sell_report_before_scoring():
+    for adverse in (False, True):
+        for hint, condition in ((None, "depth"), ("not-a-network", "price")):
+            foreign = _t26122733_unpriced("base", "&chainID=8453", hint=hint,
+                                          condition=condition, adverse=adverse)
+            evidence = foreign["evidence"]
+            details = evidence["pool_link_details"]
+            check("T26122733 foreign report cannot supply a trade or a warning " + condition,
+                  evidence["chain_searched"] == details["policy_chain"] == details["requested_chain"] == "base"
+                  and details["reason"] == "chain_conflict" and "best_pair" not in evidence
+                  and "honeypot" not in evidence and "honeypot" not in sig_categories(foreign)
+                  and foreign["risk_level"] == "unknown"
+                  and any(g["dimension"] == "sellability" and "another token or chain" in g["reason"]
+                          for g in evidence["data_gaps"]))
+        local = _t26122733_unpriced("base", "&chainID=8453", reported=8453, adverse=adverse)
+        evidence = local["evidence"]
+        check("T26122733 same-network evidence still counts without a priced market",
+              evidence.get("honeypot", {}).get("is_honeypot") is adverse
+              and evidence["pool_link_details"]["reason"] == "no_market"
+              and [g["dimension"] for g in evidence["data_gaps"]] == ["liquidity"]
+              and local["risk_level"] == ("high" if adverse else "unknown"))
+
+    drained = _t26122733_unpriced("base", "&chainID=8453", condition="zero")
+    check("T26122733 rejecting a foreign trade preserves independent zero-depth evidence",
+          drained["risk_level"] == "high" and sig_categories(drained).get("drained") == "fatal"
+          and drained["evidence"].get("pools_all_empty") == 1 and "honeypot" not in drained["evidence"])
+    absent = _t26122733_unpriced("bsc", "&chainID=56", status=404)
+    check("T26122733 missing simulation stays a gap",
+          absent["risk_level"] == "unknown" and "honeypot" not in absent["evidence"]
+          and any(g["dimension"] == "sellability" and "no record" in g["reason"]
+                  for g in absent["evidence"]["data_gaps"]))
+
+
+def test_t26122733_unpriced_coverage_and_unresolved_networks():
+    for chain in ("arbitrum", "polygon", "optimism", "avalanche", "novel-chain"):
+        answer = _t26122733_unpriced(chain, "" if chain == "novel-chain" else None, adverse=True)
+        evidence = answer["evidence"]
+        details = evidence["pool_link_details"]
+        check("T26122733 known market without simulator coverage rejects a foreign warning " + chain,
+              details["policy_chain"] == chain and details["requested_chain"] is None
+              and answer["risk_level"] == "unknown" and answer.get("unknown_kind") == "coverage"
+              and "honeypot" not in evidence and any(g["dimension"] == "sellability"
+                  and "does not cover" in g["reason"] for g in evidence["data_gaps"]))
+    for first, second in (("novel-a", "novel-b"), ("novel-b", "novel-a")):
+        mixed = _t26122733_unpriced(first, "", other_chain=second, status=404)
+        details = mixed["evidence"]["pool_link_details"]
+        check("T26122733 mixed unranked listings cannot pick a network by row order",
+              details["policy_chain"] is None and details["requested_chain"] is None
+              and mixed["risk_level"] == "unknown")
+    empty = _t26122733_unpriced("base", "", condition="empty")
+    details = empty["evidence"]["pool_link_details"]
+    check("T26122733 an empty market retains the unscoped lookup",
+          not empty["evidence"]["chain_searched"] and details["policy_chain"] is None
+          and details["requested_chain"] is None and details["reason"] == "no_market")
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     print("=" * 68)
