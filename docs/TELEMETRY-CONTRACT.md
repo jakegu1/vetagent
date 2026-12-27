@@ -47,6 +47,7 @@ establishing who called, who was at fault or which provider was involved.
 | 111 | Tool execution exception |
 | 112 | Rate limiter refused the call |
 | 113 | Recorded internal dispatch failure in a batch |
+| 114 | Misplaced or conflicting assessment scope outside `params.arguments` or a lone `chain` inside it |
 | 199 | Recorded assessment error without a recognized class |
 
 Successes including `unknown`, notifications, invalid IDs, unnamed calls, other tools

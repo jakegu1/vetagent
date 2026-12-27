@@ -757,7 +757,7 @@ def _record_usage(env, request, method, tool, verdict, answer, error, *, initial
     if error and method == "tools/call" and tool == "assess_token_risk":
         # Only the private reply slot is evidence. Never infer a class from wire fields or text.
         code = getattr(failure, "reason", None) if type(failure) is mcp_server._CallFailure else None
-        doubles.append(float(code) if type(code) is int and 101 <= code <= 113 else 199.0)
+        doubles.append(float(code) if type(code) is int and 101 <= code <= 114 else 199.0)
     _record(env, [method, tool, verdict, client, _country(request), reason], doubles)
 
 
