@@ -5,9 +5,11 @@ this file only dispatches routes. The entrypoint class has to be named Default â
 Cloudflare requires it. request.url is a string, so parse it with urlparse.
 """
 
+import base64
 import json
 import os
 import re
+from ipaddress import IPv4Address
 from urllib.parse import parse_qsl, urlparse, urlsplit
 
 from workers import Response, WorkerEntrypoint
@@ -407,7 +409,7 @@ _CORS = {
     # x-mcp-client lets a caller name itself on every request, not only on initialize.
     # Without it here, a cross-origin caller that tries is blocked by its own browser.
     "access-control-allow-headers":
-        "content-type, accept, mcp-protocol-version, mcp-session-id, x-mcp-client",
+        "content-type, accept, mcp-protocol-version, mcp-method, mcp-name, mcp-session-id, x-mcp-client",
     "access-control-max-age": "86400",
 }
 
@@ -893,6 +895,138 @@ def _is_tool_call(message):
     return isinstance(message, dict) and message.get("method") == "tools/call"
 
 
+def _mcp_headers(headers):
+    """Workers Headers already provide case-insensitive lookup and combine duplicates."""
+    if not isinstance(headers, dict):
+        return headers
+    normalized = {}
+    for field in headers:
+        key = field.lower()
+        if key not in ("mcp-protocol-version", "mcp-method", "mcp-name", "origin", "access-control-request-headers"):
+            continue
+        # Never silently accept the last of two conflicting routing fields.
+        normalized[key] = headers[field] if key not in normalized else ""
+    return normalized
+
+
+def _modern_marker(message):
+    """Never route an explicitly modern request through the permissive legacy batch path."""
+    if not isinstance(message, dict):
+        return False
+    if message.get("method") == "server/discover":
+        return True
+    # A misplaced envelope is still modern. Validation will reject it.
+    for container in (message, message.get("params")):
+        meta = container.get("_meta") if isinstance(container, dict) else None
+        if isinstance(meta, dict) and any(key in meta for key in (
+                mcp_server.PROTOCOL_META, mcp_server.CAPABILITIES_META,
+                "io.modelcontextprotocol/clientInfo", "io.modelcontextprotocol/logLevel")):
+            return True
+    return False
+
+
+def _legacy_initial_offer(body, headers):
+    """An early version header alone does not change an initialize handshake."""
+    if (not isinstance(body, dict) or body.get("method") != "initialize" or body.get("jsonrpc") != "2.0"
+            or type(body.get("id")) not in (str, int) or "result" in body or "error" in body
+            or headers.get("mcp-method") is not None or headers.get("mcp-name") is not None
+            or "_meta" in body or _modern_marker(body)):
+        return False
+    params = body.get("params")
+    proposal = params.get("protocolVersion") if isinstance(params, dict) else None
+    return (isinstance(proposal, str) and bool(proposal.strip()) and
+            all(isinstance(params.get(key, {}), dict) for key in ("capabilities", "clientInfo", "_meta")))
+
+
+def _valid_mcp_origin(origin):
+    # Public cross-origin service. Accept an HTTPS origin, never a URL with a
+    # user, path, query or fragment. Native clients need not supply an Origin.
+    if origin is None:
+        return True
+    if not isinstance(origin, str) or not re.fullmatch(
+            r"https://(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?", origin, re.I | re.ASCII):
+        return False
+    try:
+        parsed = urlsplit(origin)
+        host = parsed.hostname
+        if ":" not in host and host.rsplit(".", 1)[-1].isdigit():
+            IPv4Address(host)  # Reject malformed numeric literals masquerading as DNS labels.
+        return parsed.port != 0 and len(host) <= 253 and (
+            ":" in host or all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                               for label in host.split(".")))
+    except ValueError:
+        return False
+
+
+def _plain_header(value):
+    return isinstance(value, str) and value and value == value.strip() and re.fullmatch(r"[\t\x20-\x7e]+", value)
+
+
+def _matches_mcp_name(header, name):
+    if not _plain_header(header):
+        return False
+    if header.startswith("=?base64?") and header.endswith("?="):
+        try:
+            return base64.b64decode(header[9:-2], validate=True).decode("utf-8") == name
+        except ValueError:
+            return False
+    return header == name
+
+
+def _modern_rejection(body, headers):
+    """Return early for bad envelopes and all notifications, before metering or attribution."""
+    message = body if isinstance(body, dict) else {}
+    notification = "method" in message and "id" not in message
+    req_id = message.get("id")
+    valid_id = type(req_id) in (str, int)
+
+    def reject(code, text, status=400, **data):
+        if notification:
+            return Response("", headers=_CORS, status=status)
+        reply = {"jsonrpc": "2.0", "error": {"code": code, "message": text}}
+        if valid_id:
+            reply["id"] = req_id
+        if data:
+            reply["error"]["data"] = data
+        return _json_response(reply, status=status)
+
+    method = message.get("method")
+    if (message.get("jsonrpc") != "2.0" or "result" in message or "error" in message
+            or not isinstance(method, str) or not method or not (notification or valid_id)):
+        return reject(mcp_server.INVALID_REQUEST, "Expected a single JSON-RPC request or notification")
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if (not isinstance(meta, dict) or mcp_server.PROTOCOL_META not in meta
+            or not isinstance(meta.get(mcp_server.CAPABILITIES_META), dict)):
+        return reject(mcp_server.INVALID_PARAMS, "Expected protocol version and client capabilities in params._meta")
+    version = headers.get("mcp-protocol-version")
+    if (not _plain_header(version) or version != meta[mcp_server.PROTOCOL_META]
+            or not _plain_header(method) or headers.get("mcp-method") != method):
+        return reject(-32020, "Missing or mismatched protocol or method header")
+    name_key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(method)
+    if name_key:
+        name = params.get(name_key)
+        if not isinstance(name, str) or not name:
+            return reject(mcp_server.INVALID_PARAMS, "Expected a name or URI")
+        if not _matches_mcp_name(headers.get("mcp-name"), name):
+            return reject(-32020, "Missing or mismatched name header")
+    elif headers.get("mcp-name") is not None:
+        return reject(-32020, "Unexpected name header")
+    if version != mcp_server.MODERN_PROTOCOL:
+        return reject(-32022, "Unsupported protocol version", requested=version,
+                      supported=list(mcp_server.ALL_PROTOCOLS))
+    if method == "tools/call":
+        if not any(tool["name"] == name for tool in mcp_server.TOOLS):
+            return reject(mcp_server.INVALID_PARAMS, "Unknown tool")
+        if not isinstance(params.get("arguments", {}), dict):
+            return reject(mcp_server.INVALID_PARAMS, "Expected a tool arguments object")
+    if notification:
+        return Response("", headers=_CORS, status=202)
+    if method not in ("server/discover", "tools/list", "tools/call"):
+        return reject(mcp_server.METHOD_NOT_FOUND, "Method not found", status=404)
+    return None
+
+
 async def _read_json(request):
     """Parse a JSON request body, returning None rather than raising."""
     try:
@@ -924,6 +1058,18 @@ class Default(WorkerEntrypoint):
         path = parsed.path.rstrip("/") or "/"
         query = dict(parse_qsl(parsed.query))
 
+        # An explicit modern origin must be checked before any early response,
+        # including preflight, method rejection and the canonical redirect.
+        if path == "/mcp":
+            incoming = _mcp_headers(request.headers)
+            modern = (incoming.get("mcp-protocol-version") == mcp_server.MODERN_PROTOCOL
+                      or incoming.get("mcp-method") is not None or incoming.get("mcp-name") is not None)
+            if not modern and request.method == "OPTIONS":
+                fields = (incoming.get("access-control-request-headers") or "").lower().split(",")
+                modern = any(field.strip() in ("mcp-method", "mcp-name") for field in fields)
+            if modern and not _valid_mcp_origin(incoming.get("origin")):
+                return Response("", headers=_CORS, status=403)
+
         if request.method == "OPTIONS":
             return Response("", headers=_CORS, status=204)
 
@@ -936,7 +1082,8 @@ class Default(WorkerEntrypoint):
             return Response("", headers={"location": location}, status=308)
 
         if path == "/mcp":
-            return await self._handle_mcp(request)
+            with mcp_server.request_context():
+                return await self._handle_mcp(request, incoming, modern)
 
         if path == "/":
             try:
@@ -1142,7 +1289,7 @@ class Default(WorkerEntrypoint):
 
         return _json_response({"error": "not_found", "detail": "Not Found"}, status=404)
 
-    async def _handle_mcp(self, request):
+    async def _handle_mcp(self, request, incoming, modern):
         """MCP streamable-http: POST one JSON-RPC message, get one response back."""
         if request.method == "GET":
             # In streamable-http, GET opens an SSE stream. We don't push from the
@@ -1157,15 +1304,27 @@ class Default(WorkerEntrypoint):
             return _json_response({"error": "method_not_allowed"}, status=405,
                                   extra_headers={"allow": "POST, OPTIONS"})
 
+        asked = incoming.get("mcp-protocol-version")
         try:
             body = await request.json()
         except Exception:
-            return _json_response(
-                {"jsonrpc": "2.0", "id": None,
-                 "error": {"code": mcp_server.PARSE_ERROR, "message": "Parse error"}},
-                status=400)
+            error = {"jsonrpc": "2.0", "error": {"code": mcp_server.PARSE_ERROR, "message": "Parse error"}}
+            if not modern:
+                error["id"] = None
+            return _json_response(error, status=400)
 
-        headers = {"mcp-protocol-version": mcp_server.PROTOCOL_VERSION}
+        messages = body if isinstance(body, list) else [body]
+        if asked == mcp_server.MODERN_PROTOCOL and _legacy_initial_offer(body, incoming):
+            modern = False
+        elif not modern and len(messages) <= MAX_BATCH and any(_modern_marker(item) for item in messages):
+            modern = True
+            if not _valid_mcp_origin(incoming.get("origin")):
+                return Response("", headers=_CORS, status=403)
+        if modern:
+            rejection = _modern_rejection(body, incoming)
+            if rejection is not None:
+                return rejection
+        headers = {"mcp-protocol-version": mcp_server.MODERN_PROTOCOL if modern else mcp_server.PROTOCOL_VERSION}
 
         # Streamable HTTP: "If the server receives a request with an invalid or unsupported
         # `MCP-Protocol-Version`, it MUST respond with `400 Bad Request`." We answered 200 to
@@ -1187,14 +1346,8 @@ class Default(WorkerEntrypoint):
         #   version before it has negotiated, so enforcing there would turn a rule about
         #   subsequent requests into a lockout on the first one.
         #
-        # THE OBLIGATION THIS CREATES, written here because it is the cost of the fix rather
-        # than a footnote to it: when the next protocol version is published, it has to go
-        # into `SUPPORTED_PROTOCOLS` or clients using it will get a 400 from us. Before this
-        # change a new version cost nothing; now it costs one line, and the failure mode of
-        # forgetting is a refusal rather than a warning. `tests/test_upstream_contract.py`
-        # is where a check on the published version list would belong if this ever bites.
-        asked = request.headers.get("mcp-protocol-version")
-        if asked is not None and asked not in mcp_server.SUPPORTED_PROTOCOLS:
+        # The allowlist here only applies to revisions using initialize.
+        if not modern and asked is not None and asked not in mcp_server.SUPPORTED_PROTOCOLS:
             method = None
             if isinstance(body, dict):
                 method = body.get("method")
@@ -1221,7 +1374,7 @@ class Default(WorkerEntrypoint):
                      "error": {"code": mcp_server.INVALID_REQUEST,
                                "message": "Batch too large: at most %d messages per request"
                                           % MAX_BATCH}},
-                    status=400, extra_headers=headers)
+                    status=400, extra_headers=headers if asked is not None else None)
             # One bad message must not take the batch down with it. /mcp is routed
             # before the try/except that guards /assess and /liquidity, so an
             # unforeseen exception here meant no response at all -- for every message
@@ -1262,7 +1415,8 @@ class Default(WorkerEntrypoint):
                 return _json_response(r, status=429, extra_headers=limited)
 
         try:
-            result = await mcp_server.handle_mcp_request(body)
+            dispatch = mcp_server.handle_modern_request if modern else mcp_server.handle_mcp_request
+            result = await dispatch(body)
         except Exception:  # noqa: BLE001
             return _json_response(
                 {"jsonrpc": "2.0",

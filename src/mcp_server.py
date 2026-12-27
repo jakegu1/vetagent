@@ -17,6 +17,7 @@ Lifecycle:
 import contextvars
 import json
 import math
+from contextlib import contextmanager
 
 import risk  # reuse the pure-Python risk engine (risk.py)
 import liquidity_comparison
@@ -24,6 +25,11 @@ import liquidity_comparison
 SERVER_VERSION = "0.2.2"
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+# Only the handshake-era revisions above can be negotiated with initialize.
+MODERN_PROTOCOL = "2026-07-28"
+ALL_PROTOCOLS = (MODERN_PROTOCOL, *SUPPORTED_PROTOCOLS)
+PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
+CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 
 # Standard JSON-RPC error codes
 PARSE_ERROR = -32700
@@ -914,6 +920,67 @@ def declared_client():
         return ""
 
 
+@contextmanager
+def request_context():
+    """A handshake declaration belongs only to the HTTP request that carried it."""
+    token = _LAST_CLIENT_INFO.set("")
+    try:
+        yield
+    finally:
+        _LAST_CLIENT_INFO.reset(token)
+
+
+def _server_profile(version):
+    server_info = {"name": "vetagent", "version": SERVER_VERSION}
+    if version in (PROTOCOL_VERSION, MODERN_PROTOCOL):
+        server_info["title"] = "VetAgent"
+    return {
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": server_info,
+        # The second sentence is a product decision, not a nicety.
+        #
+        # A decision gate asks whether anyone outside this project uses this server,
+        # and fourteen days of telemetry could not answer it. The traffic is 96%
+        # handshakes from directory crawlers; the one candidate that looks like real
+        # use arrives as "mozilla", which is a User-Agent prefix shared by every
+        # browser and every bot that spoofs one. No amount of log forensics resolves
+        # that, and the fields that would -- addresses, identities, tokens -- are ones
+        # this project has deliberately refused to record.
+        #
+        # So: ask. An operator who has wired this into something can say so in one
+        # line, and that is worth more than any inference from 42 requests. It costs
+        # a sentence and it is the only path here that produces a name attached to a
+        # human intention.
+        "instructions": (
+            "Call assess_token_risk before an agent buys, holds, or recommends a "
+            "token. risk_level 'unknown' means a critical check could not run — it is "
+            "not a low-risk result and must not be used to justify a trade.\n\n"
+            "Building on this? The maintainer would like to know it is being used, "
+            "and will tell you before anything changes under you: "
+            "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
+            "signup, no tracking — "
+            "this server records no addresses, no token queries and no identities, "
+            "which is also why it cannot tell who you are unless you say."
+        ),
+    }
+
+
+async def handle_modern_request(body):
+    """Dispatch a validated, stateless request without invoking initialize."""
+    profile = _server_profile(MODERN_PROTOCOL)
+    identity = profile.pop("serverInfo")
+    if body["method"] == "server/discover":
+        response = _ok(body["id"], {"supportedVersions": list(ALL_PROTOCOLS), **profile})
+    else:
+        response = await handle_mcp_request(body)
+    if "result" in response:
+        response["result"].update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": identity})
+        if body["method"] in ("server/discover", "tools/list"):
+            # Required on cacheable results. Expire immediately and never share.
+            response["result"].update(ttlMs=0, cacheScope="private")
+    return response
+
+
 async def handle_mcp_request(body):
     """Handle a single MCP JSON-RPC message.
 
@@ -966,39 +1033,7 @@ async def handle_mcp_request(body):
                                              str(info.get("version") or "?")[:16]))
         asked = params.get("protocolVersion")
         version = asked if asked in SUPPORTED_PROTOCOLS else PROTOCOL_VERSION
-        server_info = {"name": "vetagent", "version": SERVER_VERSION}
-        if version == "2025-06-18":
-            server_info["title"] = "VetAgent"
-        return _ok(req_id, {
-            "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": server_info,
-            # The second sentence is a product decision, not a nicety.
-            #
-            # A decision gate asks whether anyone outside this project uses this server,
-            # and fourteen days of telemetry could not answer it. The traffic is 96%
-            # handshakes from directory crawlers; the one candidate that looks like real
-            # use arrives as "mozilla", which is a User-Agent prefix shared by every
-            # browser and every bot that spoofs one. No amount of log forensics resolves
-            # that, and the fields that would -- addresses, identities, tokens -- are ones
-            # this project has deliberately refused to record.
-            #
-            # So: ask. An operator who has wired this into something can say so in one
-            # line, and that is worth more than any inference from 42 requests. It costs
-            # a sentence and it is the only path here that produces a name attached to a
-            # human intention.
-            "instructions": (
-                "Call assess_token_risk before an agent buys, holds, or recommends a "
-                "token. risk_level 'unknown' means a critical check could not run — it is "
-                "not a low-risk result and must not be used to justify a trade.\n\n"
-                "Building on this? The maintainer would like to know it is being used, "
-                "and will tell you before anything changes under you: "
-                "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
-                "signup, no tracking — "
-                "this server records no addresses, no token queries and no identities, "
-                "which is also why it cannot tell who you are unless you say."
-            ),
-        })
+        return _ok(req_id, {"protocolVersion": version, **_server_profile(version)})
 
     if method == "ping":
         return _ok(req_id, {})
