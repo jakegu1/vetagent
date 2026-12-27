@@ -1054,12 +1054,27 @@ def _check_assessment_fields(address, hints, require_network, alternate, *, from
                          "in the POST /assess JSON body or the address path's query.")
 
 
-async def _read_json(request):
-    """Parse a JSON request body, returning None rather than raising."""
+class _AssessmentObject(dict):
+    """Keep duplicate scope names visible until the root object is known."""
+
+    def __init__(self, pairs):
+        self.repeated_scope = False
+        for name, value in pairs:
+            if name in self and name in ("address", "chain", "chain_hint", "require_requested_network",
+                                         "reference_pool_id"):
+                self.repeated_scope = True
+            self[name] = value
+
+
+async def _read_assessment_json(request):
+    """Preserve absent-body handling without ignoring ambiguous top-level fields."""
     try:
-        return json.loads(await request.text())
+        body = json.loads(await request.text(), object_pairs_hook=_AssessmentObject)
     except Exception:  # noqa: BLE001
         return None
+    if isinstance(body, _AssessmentObject) and body.repeated_scope:
+        raise ValueError("Provide each top-level assessment field only once in the JSON body.")
+    return body
 
 
 def _json_response(obj, status=200, extra_headers=None):
@@ -1246,7 +1261,7 @@ class Default(WorkerEntrypoint):
                 if mcp_server._assessment_reference(dict(query_pairs)):
                     raise ValueError("Put reference_pool_id in the POST /assess JSON body with chain_hint "
                                      "and require_requested_network=true.")
-                body = await _read_json(request)
+                body = await _read_assessment_json(request)
                 if not isinstance(body, dict) or not body.get("address"):
                     self._record_http_error(request, tool)
                     return _json_response({"error": "POST /assess needs "
@@ -1266,7 +1281,7 @@ class Default(WorkerEntrypoint):
                 address = path[len("/assess/"):]
                 body = None
                 if request.method == "POST":
-                    body = await _read_json(request)
+                    body = await _read_assessment_json(request)
                     if isinstance(body, dict) and mcp_server._assessment_reference(body):
                         raise ValueError("Send reference_pool_id with address, chain_hint and "
                                          "require_requested_network=true in the POST /assess JSON body.")
