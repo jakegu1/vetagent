@@ -1056,7 +1056,7 @@ async def handle_mcp_request(body, *, modern=False):
         return _ok(req_id, {"tools": TOOLS})
 
     if method == "tools/call":
-        return await _call_tool(req_id, params, modern=modern)
+        return await _call_tool(req_id, params, modern=modern, message=body)
 
     return _error(req_id, METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -1144,10 +1144,10 @@ _MCP_SCOPE_CORRECTION = ("Put all assessment inputs in params.arguments. Use cha
 def _mcp_assessment_hint(args):
     """MCP accepts a repeated network name, never an implicit preference from REST's chain."""
     hint = args.get("chain_hint")
-    if "chain" not in args:
-        return hint
     strict = args.get("require_requested_network", False)
     _assessment_input_types(args.get("address", ""), strict)
+    if "chain" not in args:
+        return hint
     alias = args["chain"]
     if hint is None or (type(hint) is str and not hint.strip()):
         # A nonempty whitespace string historically let the second name through.
@@ -1163,6 +1163,32 @@ def _mcp_assessment_hint(args):
     if risk._canonical_chain(alias) != network or (not strict and network not in risk._KNOWN_CHAINS):
         raise risk._AssessmentInputError(105, "Conflicting assessment network values.")
     return hint
+
+
+def _check_mcp_subject(args, hint, fields):
+    """Only direct repeats of the arguments are safe. Never inspect extension contents."""
+    for key, value in fields.items():
+        if key in ("address", "reference_pool_id"):
+            original = args.get(key)
+            if type(original) is str and type(value) is str:
+                if value == original:
+                    continue
+                evm = (risk._EVM_RE.fullmatch(original) if key == "address"
+                       else risk._validated_pool_id(original))
+                if evm and value.isascii() and value.lower() == original.lower():
+                    continue
+        elif key in ("chain", "chain_hint"):
+            network = risk._canonical_chain(value) if type(value) is str else ""
+            if network in risk._KNOWN_CHAINS and type(hint) is str and risk._canonical_chain(hint) == network:
+                continue
+        elif key == "require_requested_network":
+            if type(value) is not bool:
+                raise risk._AssessmentInputError(106, "require_requested_network must be a boolean.")
+            if value is args.get(key, False):
+                continue
+        else:
+            continue
+        raise risk._AssessmentInputError(114, _MCP_SCOPE_CORRECTION)
 
 
 def _modern_input_error(error):
@@ -1193,7 +1219,7 @@ def _modern_input_error(error):
     return "Invalid tool arguments. Check the tool's input schema."
 
 
-async def _call_tool(req_id, params, *, modern=False):
+async def _call_tool(req_id, params, *, modern=False, message=None):
     name = params.get("name")
     args = params.get("arguments", {})
     if not isinstance(args, dict):
@@ -1206,6 +1232,9 @@ async def _call_tool(req_id, params, *, modern=False):
                 raise risk._AssessmentInputError(108, "reference_pool_id requires an explicit supported chain_hint.")
             options = _assessment_reference(args)
             hint = _mcp_assessment_hint(args)
+            _check_mcp_subject(args, hint, params)
+            if message is not None:
+                _check_mcp_subject(args, hint, message)
             result = await _assess_request(
                 args.get("address", ""), (hint,), _as_bool(args.get("verbose", False)),
                 args.get("require_requested_network", False), **options)
