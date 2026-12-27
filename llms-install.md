@@ -85,13 +85,12 @@ You should get three tools back: `assess_token_risk`, `get_token_liquidity`,
 `find_new_hot_pools`. This response confirms endpoint access. In your chosen client,
 check that these three tools appear before considering the connection ready.
 
-## Identify yourself (optional, and it helps)
+## Optional client metadata
 
-Send `X-MCP-Client: your-client-name` on requests, or the standard `clientInfo.name` on
-`initialize`. Nothing breaks without it. It exists because this server deliberately
-records no addresses, no identities and no token queries, which means it genuinely
-cannot tell who its users are — a header is the only way an integrator can say "someone
-is actually using this".
+You can call every tool without an `X-MCP-Client` header. Keep your client's standard
+`clientInfo` on `initialize`. It applies only to that handshake. The usage writer
+recognizes a fixed set of client labels and leaves other integrations unnamed.
+Keep personal details, credentials and query data out of client metadata.
 
 ## The one thing worth knowing before you use the output
 
