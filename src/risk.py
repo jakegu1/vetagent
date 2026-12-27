@@ -357,6 +357,11 @@ def _failed(*names):
     return _gap(_UPSTREAM_FAILED) + (" (%s)" % detail if detail else "")
 
 
+def _failed_refresh_gap(dimension, source):
+    return {"dimension": dimension, "source": source,
+            "reason": _gap(_UPSTREAM_FAILED, "refresh failed, cached response used")}
+
+
 def _begin_request():
     """Start collecting stale-cache disclosures for this request.
 
@@ -1065,18 +1070,6 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None, failed
         confidence = "medium"
     evidence["confidence"] = confidence
 
-    # Keep the scored gaps above intact. A cached empty listing describes the
-    # earlier lookup, not the current market. Report its failed refresh below
-    # instead of attributing a present absence to the token.
-    if level == "unknown" and any(dim == "liquidity" for dim, _ in failed_refreshes):
-        absence = _gap(_ABOUT_TOKEN, "no trading pair found")
-        if any(g.get("reason") == absence for g in reported_gaps):
-            reported_gaps = [g for g in reported_gaps if g.get("reason") != absence]
-            for signal in signals:
-                if signal["category"] == "no_liquidity":
-                    signal.update(name="Market listing could not be refreshed",
-                                  message="A cached listing was empty. Current pair availability is unknown.")
-
     driver = _driver(signals)
     result["driver"] = driver
     result.update(
@@ -1107,9 +1100,7 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None, failed
         # but cannot resolve a contradiction about the simulation's subject.
         if failed_refreshes:
             reported_gaps = list(reported_gaps)
-            for dimension, source in failed_refreshes:
-                reported_gaps.append({"dimension": dimension, "source": source,
-                                      "reason": _gap(_UPSTREAM_FAILED, "refresh failed, cached response used")})
+            reported_gaps.extend(_failed_refresh_gap(dim, name) for dim, name in failed_refreshes)
             evidence["data_gaps"] = reported_gaps
         _unknown_guidance(result, reported_gaps)
         # An `unknown` used to end there, and everything the engine DID find stayed in
@@ -5264,6 +5255,12 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
                           "reason": _failed("dexscreener", "coingecko", "geckoterminal")})
         signals.append(_sig("warn", "Liquidity data unavailable",
                             "Both market data sources failed, so liquidity could not be assessed.", "no_liquidity"))
+    elif stale_empty:
+        # W58. A failed refresh leaves the current absence unconfirmed, even
+        # when every cached listing was empty. Classify it before no-trace scoring.
+        data_gaps.extend(_failed_refresh_gap("liquidity", name) for name in stale_empty)
+        signals.append(_sig("warn", "Market listing could not be refreshed",
+                            "A cached listing was empty. Current pair availability is unknown.", "no_liquidity"))
     elif not pairs:
         data_gaps.append({"dimension": "liquidity", "source": source,
                           "reason": _gap(_ABOUT_TOKEN, "no trading pair found")})
@@ -5465,7 +5462,6 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             if subject_conflict:
                 if stale_market:
                     failed_refreshes.append(("liquidity", source))
-                failed_refreshes.extend(("liquidity", name) for name in stale_empty)
                 if any(url == hp_url for url, _ in (_stale_hits() or ())):
                     failed_refreshes.append(("sellability", "honeypot.is"))
         else:
