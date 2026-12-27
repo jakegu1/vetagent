@@ -972,7 +972,7 @@ async def handle_modern_request(body):
     if body["method"] == "server/discover":
         response = _ok(body["id"], {"supportedVersions": list(ALL_PROTOCOLS), **profile})
     else:
-        response = await handle_mcp_request(body)
+        response = await handle_mcp_request(body, modern=True)
     if "result" in response:
         response["result"].update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": identity})
         if body["method"] in ("server/discover", "tools/list"):
@@ -981,7 +981,7 @@ async def handle_modern_request(body):
     return response
 
 
-async def handle_mcp_request(body):
+async def handle_mcp_request(body, *, modern=False):
     """Handle a single MCP JSON-RPC message.
 
     Returns the full JSON-RPC response dict; None means this was a notification and
@@ -1042,7 +1042,7 @@ async def handle_mcp_request(body):
         return _ok(req_id, {"tools": TOOLS})
 
     if method == "tools/call":
-        return await _call_tool(req_id, params)
+        return await _call_tool(req_id, params, modern=modern)
 
     return _error(req_id, METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -1118,7 +1118,32 @@ def _discovery_options(args):
     return options
 
 
-async def _call_tool(req_id, params):
+def _modern_input_error(error):
+    """Give correction hints without forwarding arbitrary validator or provider text."""
+    if _assessment_scope_error(error):
+        return "assessment_scope_unconfirmed: The requested network could not be confirmed."
+    detail = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
+    if type(detail) is str:
+        # These validators include the supplied value. Only use the field category.
+        if detail.startswith("Invalid token address:"):
+            return "Invalid address. Use an EVM or Solana token address."
+        if detail.startswith("Invalid chain name:"):
+            return "Invalid chain. Use a network ID such as solana or base."
+        if detail.startswith("Invalid limit:"):
+            return "Invalid limit. Use an integer from 1 to 50."
+        if detail in ("address must be a token address string.", "chain_hint must be a network name string.",
+                      "require_requested_network must be a boolean.",
+                      "require_requested_network needs an explicit supported chain_hint.",
+                      "reference_pool_id requires an explicit supported chain_hint.",
+                      "market_ref must be an object.", "Invalid listing: expected mixed or trending",
+                      "min_liquidity_usd must be a finite nonnegative number.",
+                      "min_volume_24h_usd must be a finite nonnegative number.",
+                      "require_activity_both_windows must be a boolean."):
+            return detail
+    return "Invalid tool arguments. Check the tool's input schema."
+
+
+async def _call_tool(req_id, params, *, modern=False):
     name = params.get("name")
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
@@ -1156,14 +1181,16 @@ async def _call_tool(req_id, params):
             return _error(req_id, INVALID_PARAMS, "Unknown tool: %s" % name)
     except ValueError as e:
         # Tool errors let the calling model correct input or handle a refused scope.
-        message = str(e)
-        if _assessment_scope_error(e):
-            message = "assessment_scope_unconfirmed: " + message
+        if modern:
+            message = _modern_input_error(e)
+        else:
+            message = str(e)
+            if _assessment_scope_error(e):
+                message = "assessment_scope_unconfirmed: " + message
         return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
     except Exception as e:  # noqa: BLE001
-        return _ok(req_id, {"isError": True,
-                            "content": [{"type": "text",
-                                         "text": "Tool execution failed: %s" % e}]})
+        message = "Tool execution failed." if modern else "Tool execution failed: %s" % e
+        return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
 
     payload = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     # structuredContent must be an object, so wrap array results in one
