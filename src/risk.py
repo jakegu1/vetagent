@@ -3327,7 +3327,10 @@ def _confirmed_subject_conflict(hp, address, chain):
     if isinstance(claimed, str) and _EVM_RE.fullmatch(claimed) and claimed.lower() != target:
         return True
     expected = _SIMULATOR_CHAIN_IDS.get(chain)
-    if expected and _reported_simulator_identity(hp)["chain_ids"] - {expected}:
+    # A contradiction needs the same 20-digit bound for integers as the
+    # decimal strings accepted by _reported_simulator_identity.
+    if expected and any(value != expected and value < 10**20
+                        for value in _reported_simulator_identity(hp)["chain_ids"]):
         return True
     pair = hp.get("pair")
     venue = pair.get("pair") if isinstance(pair, dict) else None
