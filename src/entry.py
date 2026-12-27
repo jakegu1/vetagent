@@ -1066,11 +1066,16 @@ class _AssessmentObject(dict):
             self[name] = value
 
 
-async def _read_assessment_json(request):
-    """Preserve absent-body handling without ignoring ambiguous top-level fields."""
+async def _read_assessment_json(request, *, address_path=False):
+    """On an address path only a successfully read empty body can be omitted."""
     try:
-        body = json.loads(await request.text(), object_pairs_hook=_AssessmentObject)
+        text = await request.text()
+        if address_path and text == "":
+            return None
+        body = json.loads(text, object_pairs_hook=_AssessmentObject)
     except Exception:  # noqa: BLE001
+        if address_path:
+            raise ValueError("Send valid JSON or an empty body when posting to an assessment address path.") from None
         return None
     if isinstance(body, _AssessmentObject) and body.repeated_scope:
         raise ValueError("Provide each top-level assessment field only once in the JSON body.")
@@ -1281,7 +1286,7 @@ class Default(WorkerEntrypoint):
                 address = path[len("/assess/"):]
                 body = None
                 if request.method == "POST":
-                    body = await _read_assessment_json(request)
+                    body = await _read_assessment_json(request, address_path=True)
                     if isinstance(body, dict) and mcp_server._assessment_reference(body):
                         raise ValueError("Send reference_pool_id with address, chain_hint and "
                                          "require_requested_network=true in the POST /assess JSON body.")
