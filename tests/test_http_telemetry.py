@@ -2760,6 +2760,177 @@ def test_usage_writer_preserves_verdict_and_failure_semantics():
           rows == [_usage_row(m, discovery, "", "", error=True) for m in ("tools/call", "tools/call", "http")]
           and [r[0] for r in replies] == [429, 200, 429])
 
+
+def test_denied_legacy_tool_attribution_uses_the_request_id():
+    """The limiter can reject before the legacy dispatcher validates a JSON-RPC id."""
+    import json
+    from unittest.mock import patch
+
+    actor = "apify-vetagent"
+    headers = {"x-mcp-client": actor, "cf-connecting-ip": "synthetic",
+               "mcp-protocol-version": "2025-06-18"}
+    missing = object()
+    ids = [(True, None), (True, 0), (True, 1), (True, 2.5), (True, "sample"),
+           (False, {}), (False, []), (False, True), (False, False), (False, missing)]
+    for tool, result, outcome in (
+        ("assess_token_risk", {"risk_level": "medium"}, "medium"),
+        ("get_token_liquidity", {"status": "ok", "comparison_context": []}, "ok"),
+        ("find_new_hot_pools", {"status": "partial", "count": 0, "pools": []}, "partial"),
+    ):
+        args = {} if tool == "find_new_hot_pools" else {"address": "synthetic"}
+        messages = []
+        for valid, value in ids:
+            message = _usage_message("tools/call", {"name": tool, "arguments": args})
+            if value is missing:
+                del message["id"]
+            else:
+                message["id"] = value
+            messages.append(message)
+        for limited in (False, True):
+            expected, bodies = [], []
+            for valid, value in ids:
+                expected.append(_usage_row("tools/call", tool if valid else "",
+                                           outcome if valid and not limited else "", actor,
+                                           error=limited or (not valid and value is not missing)))
+                if limited:
+                    bodies.append({"jsonrpc": "2.0", "id": None if value is missing else value,
+                                   "error": {"code": -32000, "message": "Rate limit exceeded: retry after "
+                                             "%d seconds" % entry.RATE_LIMIT_PERIOD_SECONDS}})
+                elif value is missing:
+                    bodies.append(None)
+                elif valid:
+                    bodies.append({"jsonrpc": "2.0", "id": value, "result": {"structuredContent": result,
+                                   "content": [{"type": "text", "text": json.dumps(result)}]}})
+                else:
+                    bodies.append({"jsonrpc": "2.0", "id": None, "error": {"code": -32600,
+                                   "message": "id must be a string, number or null"}})
+            for batch in (False, True):
+                tag = "F2 denied %s batch=%d limited=%d" % (tool, batch, limited)
+                requests = [_usage_request(m, headers=headers) for m in ([messages] if batch else messages)]
+                limiter = _Limiter(allow=0 if limited else len(ids))
+                with (patch.object(entry, "_EDGE_COUNTER", limiter),
+                      patch.object(mcp_server, "_call_tool", wraps=mcp_server._call_tool) as dispatch):
+                    rows, replies = _usage_capture(requests)
+                check(tag + " limiter and dispatch effects",
+                      limiter.keys == ["synthetic"] * len(ids) and dispatch.await_count == (0 if limited else 5))
+                check(tag + " preserves each message", len(rows) == len(ids))
+                for i, row in enumerate(expected):
+                    check(tag + " attribution case %d" % i, i < len(rows) and rows[i] == row)
+                wire = [[r for r in bodies if r is not None]] if batch else bodies
+                codes = [200] if batch else [429 if limited else 202 if r is None else 200 for r in wire]
+                check(tag + " response codes and bodies",
+                      [r[0] for r in replies] == codes and
+                      json.dumps([json.loads(r[2]) if r[2] else None for r in replies], sort_keys=True) ==
+                      json.dumps(wire, sort_keys=True))
+                if limited and not batch:
+                    check(tag + " retry headers", all(h.get("x-vetagent-ratelimit") == "limited" and
+                          h.get("retry-after") == str(entry.RATE_LIMIT_PERIOD_SECONDS) for _, h, _ in replies))
+
+        # Even if a future transport supplies a result, the id still belongs to the request.
+        with patch.object(entry, "_record") as record:
+            worker = entry.Default()
+            for message in messages:
+                worker._record_message(_usage_request(headers=headers), message,
+                                       {"result": {"structuredContent": result}})
+            check("F2 denied raw id required even with an apparent result " + tool,
+                  [(c.args[1], c.args[2]) for c in record.call_args_list] == [
+                      _usage_row("tools/call", tool if valid else "", outcome if valid else "", actor)
+                      for valid, _ in ids])
+
+
+def test_denied_http_attribution_requires_a_routable_assessment():
+    import json
+    from unittest.mock import patch
+
+    headers = {"cf-connecting-ip": "synthetic", "x-mcp-client": "vetagent-manual-probe"}
+    routes = [(method, path, "", "") for method in ("GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS")
+              for path in ("/assess", "/assess/", "/assess?query=synthetic", "/assess///?query=synthetic")]
+    routes.extend([("POST", "/assess", "assess_token_risk", "medium"),
+                   ("POST", "/assess/?query=synthetic", "assess_token_risk", "medium"),
+                   ("GET", "/assess/synthetic", "assess_token_risk", "medium"),
+                   ("GET", "/liquidity/synthetic", "get_token_liquidity", "ok"),
+                   ("GET", "/new-pools", "find_new_hot_pools", "partial"),
+                   ("GET", "/new-pools?chain=bad-input", "find_new_hot_pools", "")])
+    for limited in (False, True):
+        read_body = []
+
+        async def text():
+            read_body.append(True)
+            return json.dumps({"address": "synthetic"})
+
+        requests, expected, statuses, bodies = [], [], [], []
+        for method, path, tool, outcome in routes:
+            req = _usage_request(path=path, headers=headers)
+            req.method, req.text = method, text
+            requests.append(req)
+            if method == "OPTIONS":
+                statuses.append(204)
+                bodies.append(None)
+                continue
+            if limited or tool:
+                expected.append(_usage_row("http", tool, "" if limited else outcome, "vetagent-manual-probe",
+                                           error=limited or not outcome))
+            if limited:
+                statuses.append(429)
+                bodies.append({"error": "rate_limited",
+                               "detail": "Too many calls; retry after %d seconds." % entry.RATE_LIMIT_PERIOD_SECONDS})
+            elif not tool:
+                statuses.append(404)
+                bodies.append({"error": "not_found", "detail": "Not Found"})
+            else:
+                statuses.append(200 if outcome else 400)
+                bodies.append({"medium": {"risk_level": "medium"}, "ok": {"status": "ok"},
+                               "partial": {"status": "partial", "count": 0, "pools": []},
+                               "": {"error": "invalid_request", "detail": "synthetic error"}}[outcome])
+        limiter = _Limiter(allow=0 if limited else len(routes))
+        with (patch.object(entry, "_EDGE_COUNTER", limiter),
+              patch.object(mcp_server, "_assess_request", wraps=mcp_server._assess_request) as assess):
+            rows, replies = _usage_capture(requests)
+        tag = "F2 denied HTTP limited=%d" % limited
+        check(tag + " limiter, dispatch and body reads", limiter.keys == ["synthetic"] * 26
+              and assess.await_count == (0 if limited else 3) and len(read_body) == (0 if limited else 2))
+        check(tag + " statuses and bodies", [r[0] for r in replies] == statuses
+              and [json.loads(r[2]) if r[2] else None for r in replies] == bodies)
+        check(tag + " retry headers", all(h.get("x-vetagent-ratelimit") == "limited" and
+              h.get("retry-after") == str(entry.RATE_LIMIT_PERIOD_SECONDS) for s, h, _ in replies if s == 429))
+        check(tag + " preserves event count", len(rows) == len(expected))
+        for i, row in enumerate(expected):
+            check(tag + " attribution case %d" % i, i < len(rows) and rows[i] == row)
+
+
+def test_denied_non_calls_cannot_add_a_day_to_the_historical_reader():
+    """No new day of tool use for a denied message that could not have named a tool."""
+    from importlib.util import module_from_spec, spec_from_file_location
+    from unittest.mock import patch
+
+    spec = spec_from_file_location("denied_usage", os.path.join(ROOT, "bench", "usage.py"))
+    usage = module_from_spec(spec)
+    spec.loader.exec_module(usage)
+    actor, tool = "apify-vetagent", "assess_token_risk"
+    headers = {"x-mcp-client": actor, "cf-connecting-ip": "synthetic"}
+    call = _usage_message("tools/call", {"name": tool, "arguments": {"address": "synthetic"}})
+    first = []
+    for outcome in ("low", "medium"):
+        rows, _ = _usage_capture([_usage_request(call, headers=headers)], outcome={"risk_level": outcome})
+        first.extend(rows)
+    rejected, _ = _usage_capture([_usage_request(dict(call, id=False), headers=headers),
+                                  _usage_request(path="/assess", headers=headers),
+                                  _usage_request(call, headers=headers)], limited=True)
+    check("F2 denied frozen reader day controls present", len(first) == 2 and len(rejected) == 3)
+    for i, expected in enumerate(("NEAR", "NEAR", "YES")):
+        # Apply the existing SQL tool filter before passing each query's aggregates to its reader.
+        profile = [dict(storage_schema="legacy-v1", client=b[3], verdict=b[2], country=b[4], method=b[0],
+                        day="2026-01-01" if j < 2 else "2026-01-02", hour=3, n=1)
+                   for j, (b, _) in enumerate(first + rejected[i:i + 1]) if b[1] == tool]
+        groups = [dict(storage_schema="legacy-v1", client=actor, tool=tool,
+                       days=len({r["day"] for r in profile}), n=len(profile))]
+        with patch.object(usage, "query", side_effect=[{"data": groups}, {"data": profile}]):
+            tools = usage.tool_callers(None, None, "INTERVAL '14' DAY")
+            result = usage.caller_profile(None, None, "INTERVAL '14' DAY", tools)
+        check("F2 denied legacy second-day attribution control %d" % i,
+              usage.gate_verdict(tools, result)[0] == expected)
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
