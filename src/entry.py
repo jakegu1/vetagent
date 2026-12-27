@@ -740,7 +740,7 @@ def _usage_outcome(tool, answer):
     return ""
 
 
-def _record_usage(env, request, method, tool, verdict, answer, error, *, initialize=None):
+def _record_usage(env, request, method, tool, verdict, answer, error, *, initialize=None, failure=None):
     """Final projection for all routes, before the database adapter and its index."""
     if method is _HTTP_ROUTE:
         method = "http"
@@ -753,8 +753,12 @@ def _record_usage(env, request, method, tool, verdict, answer, error, *, initial
         verdict = ""
     reason = _why(answer) if verdict in ("high", "unknown") else ""
     client = _usage_client(request, initialize if method == "initialize" else None)
-    _record(env, [method, tool, verdict, client, _country(request), reason],
-            [1.0, 1.0 if error else 0.0])
+    doubles = [1.0, 1.0 if error else 0.0]
+    if error and method == "tools/call" and tool == "assess_token_risk":
+        # Only the private reply slot is evidence. Never infer a class from wire fields or text.
+        code = getattr(failure, "reason", None) if type(failure) is mcp_server._CallFailure else None
+        doubles.append(float(code) if type(code) is int and 101 <= code <= 113 else 199.0)
+    _record(env, [method, tool, verdict, client, _country(request), reason], doubles)
 
 
 def _truthy(v):
@@ -886,10 +890,8 @@ async def _limit_state(env, request):
 
 
 def _rate_limit_error(message_id):
-    return {"jsonrpc": "2.0", "id": message_id,
-            "error": {"code": -32000,
-                      "message": "Rate limit exceeded: retry after %d seconds"
-                                 % RATE_LIMIT_PERIOD_SECONDS}}
+    message = "Rate limit exceeded: retry after %d seconds" % RATE_LIMIT_PERIOD_SECONDS
+    return mcp_server._CallFailure(mcp_server._error(message_id, -32000, message), 112)
 
 
 def _is_tool_call(message):
@@ -1391,10 +1393,9 @@ class Default(WorkerEntrypoint):
                 try:
                     r = await mcp_server.handle_mcp_request(item)
                 except Exception:  # noqa: BLE001
-                    r = {"jsonrpc": "2.0",
-                         "id": (item.get("id") if isinstance(item, dict) else None),
-                         "error": {"code": mcp_server.INTERNAL_ERROR,
-                                   "message": "Internal error"}}
+                    req_id = item.get("id") if isinstance(item, dict) else None
+                    reply = mcp_server._error(req_id, mcp_server.INTERNAL_ERROR, "Internal error")
+                    r = mcp_server._CallFailure(reply, 113)
                 # A batched tools/call is still a tool call. This loop returned before
                 # reaching the recording block below, so every message inside a batch was
                 # invisible to the gate -- the same defect as /assess, in the one code
@@ -1520,4 +1521,4 @@ class Default(WorkerEntrypoint):
         if verdict is None:
             verdict = _usage_outcome(tool, answer)
         _record_usage(self.env, request, method, tool, verdict, answer,
-                      bool(error or response.get("isError")), initialize=initialize)
+                      bool(error or response.get("isError")), initialize=initialize, failure=result)

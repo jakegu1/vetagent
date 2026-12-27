@@ -554,6 +554,14 @@ def _looks_solana(address):
     return all(c not in "0OIl" for c in address)
 
 
+class _AssessmentInputError(ValueError):
+    """Keep the existing message and distinguish the validation branch from other ValueErrors."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 def validate_address(address):
     """Validate first. An invalid address raises ValueError, never a hopeful verdict.
 
@@ -574,9 +582,11 @@ def validate_address(address):
     """
     if not isinstance(address, str):
         raise ValueError("Invalid token address: expected a string")
-    address = address.strip().split("?")[0]
+    stripped = address.strip()
+    address = stripped.split("?")[0]
     if not address or (not _looks_evm(address) and not _looks_solana(address)):
-        raise ValueError(
+        raise _AssessmentInputError(
+            104 if stripped else 102,
             "Invalid token address: %r (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)" % address)
     return address.lower() if _looks_evm(address) else address
 
@@ -5116,9 +5126,9 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         raise ValueError("require_requested_network needs a supported explicit chain_hint")
     if reference_pool_id is not _NO_REFERENCE_POOL:
         if not require_requested_network:
-            raise ValueError("reference_pool_id requires require_requested_network=true.")
+            raise _AssessmentInputError(108, "reference_pool_id requires require_requested_network=true.")
         if _validated_chain_pool_id(reference_pool_id, strict_chain) is None:
-            raise ValueError("reference_pool_id must be a complete pool ID on the requested network.")
+            raise _AssessmentInputError(108, "reference_pool_id must be a complete pool ID on the requested network.")
     _begin_request()            # per-request; drained into evidence at the end
     signals, evidence, data_gaps = [], {}, []
     pool_id = None

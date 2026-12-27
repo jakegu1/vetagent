@@ -12,7 +12,7 @@ terminal with authorized Analytics read access. Keep any saved output outside
 the checkout. Historical client labels may identify integrations. A later query
 uses a new rolling window and cannot reproduce an earlier report exactly.
 
-The server writer keeps the legacy row layout. Only recognized method, tool, outcome and
+The server writer keeps the legacy field positions. Only recognized method, tool, outcome and
 client labels are eligible for new rows. An unknown method uses `?` in both the row and
 the sampling index. An unrecognized tool name leaves the tool field empty. An unrecognized
 integration name leaves the client field empty, even with a recognizable User-Agent.
@@ -23,6 +23,37 @@ The candidate `calls-v2-io` writer, collection format and standalone decoder are
 not enabled by this reporter. Historical data has not been rewritten or anonymized. Preparing
 this consumer does not establish deployed new-format data, acquisition completeness, new
 timing measurements or full provider SQL qualification.
+
+## Recorded assessment errors
+
+The local writer appends one numeric `double3` only when the existing event has
+`blob1=tools/call`, `blob2=assess_token_risk` and `double2=1`. The index, six blobs,
+count, error flag, version domain and historical usage gate stay unchanged. Missing or
+zero means uninstrumented. A code identifies the branch reached first, without
+establishing who called, who was at fault or which provider was involved.
+
+| double3 | Branch |
+| --- | --- |
+| 101 | Dispatcher rejected non-object arguments |
+| 102 | Address missing or blank |
+| 103 | Non-string address, including explicit null |
+| 104 | Address validator rejected nonblank text |
+| 105 | Invalid network name, conflicting aliases or no supported network in strict mode |
+| 106 | Strict flag was not a boolean |
+| 107 | Unsupported pool or venue selector |
+| 108 | Reference pool lacked a network or strict mode, or its ID was invalid |
+| 109 | Requested network could not be confirmed (`AssessmentScopeError`) |
+| 110 | Other `ValueError`, origin unresolved |
+| 111 | Tool execution exception |
+| 112 | Rate limiter refused the call |
+| 113 | Recorded internal dispatch failure in a batch |
+| 199 | Recorded assessment error without a recognized class |
+
+Successes including `unknown`, notifications, invalid IDs, unnamed calls, other tools
+and HTTP routes get no code. Early protocol or header rejections, including stateless
+non-object arguments, and unrecorded single-request dispatch exceptions still create
+no event. Sampling and failed or absent writes can leave gaps. Counts describe the
+recorded sample only.
 
 ## Projected domains and local evidence
 

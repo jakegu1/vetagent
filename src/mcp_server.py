@@ -906,6 +906,20 @@ def _ok(req_id, result):
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
+class _CallFailure(dict):
+    """The private slot belongs to this reply only. JSON sees just the original mapping."""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reply, reason):
+        super().__init__(reply)
+        self.reason = reason
+
+
+def _tool_failure(name, reply, reason):
+    return _CallFailure(reply, reason) if name == "assess_token_risk" else reply
+
+
 # What the client called itself on initialize, for this request only. A contextvar
 # rather than a global: a Worker isolate serves many requests and a module-level
 # variable would leak one caller's identity into another's telemetry.
@@ -1061,34 +1075,35 @@ def _assessment_reference(fields):
             "pool", "poolid", "poolref", "pooladdress", "poolurl", "pair", "pairid", "pairaddress",
             "targetpool", "targetpoolid", "requestedpool", "requestedpoolid", "referencepool", "referencepoolid",
         ):
-            raise ValueError("Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
-                             "require_requested_network=true to compare venues, or get_token_liquidity "
-                             "to look up a specific market.")
+            raise risk._AssessmentInputError(
+                107, "Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
+                "require_requested_network=true to compare venues, or get_token_liquidity "
+                "to look up a specific market.")
     # Forward explicit null for validation. Omission preserves the original call.
     return {"reference_pool_id": fields["reference_pool_id"]} if "reference_pool_id" in fields else {}
 
 
 async def _assess_request(address, hints, verbose, require_requested_network=False, **options):
     if type(address) is not str:
-        raise ValueError("address must be a token address string.")
+        raise risk._AssessmentInputError(103, "address must be a token address string.")
     if type(require_requested_network) is not bool:
-        raise ValueError("require_requested_network must be a boolean.")
+        raise risk._AssessmentInputError(106, "require_requested_network must be a boolean.")
     chain_hint, requested = None, ""
     for hint in hints:
         if hint is None:
             continue
         if type(hint) is not str:
-            raise ValueError("chain_hint must be a network name string.")
+            raise risk._AssessmentInputError(105, "chain_hint must be a network name string.")
         canonical = risk._canonical_chain(hint)
         if not canonical:
             continue
         if requested and canonical != requested:
-            raise ValueError("Conflicting assessment network values.")
+            raise risk._AssessmentInputError(105, "Conflicting assessment network values.")
         if not requested:
             chain_hint, requested = hint, canonical
     if require_requested_network:
         if requested not in risk._KNOWN_CHAINS:
-            raise ValueError("require_requested_network needs an explicit supported chain_hint.")
+            raise risk._AssessmentInputError(105, "require_requested_network needs an explicit supported chain_hint.")
         return await risk.assess(address, chain_hint, verbose, require_requested_network=True, **options)
     return await risk.assess(address, chain_hint, verbose, **options)
 
@@ -1122,7 +1137,8 @@ def _modern_input_error(error):
     """Give correction hints without forwarding arbitrary validator or provider text."""
     if _assessment_scope_error(error):
         return "assessment_scope_unconfirmed: The requested network could not be confirmed."
-    detail = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
+    known = type(error) is ValueError or type(error) is risk._AssessmentInputError
+    detail = error.args[0] if known and len(error.args) == 1 else None
     if type(detail) is str:
         # These validators include the supplied value. Only use the field category.
         if detail.startswith("Invalid token address:"):
@@ -1147,13 +1163,13 @@ async def _call_tool(req_id, params, *, modern=False):
     name = params.get("name")
     args = params.get("arguments", {})
     if not isinstance(args, dict):
-        return _error(req_id, INVALID_PARAMS, "arguments must be an object")
+        return _tool_failure(name, _error(req_id, INVALID_PARAMS, "arguments must be an object"), 101)
 
     try:
         if name == "assess_token_risk":
             hint = args.get("chain_hint")
             if "reference_pool_id" in args and (type(hint) is not str or not hint.strip()):
-                raise ValueError("reference_pool_id requires an explicit supported chain_hint.")
+                raise risk._AssessmentInputError(108, "reference_pool_id requires an explicit supported chain_hint.")
             # Only REST documents chain as an alias. A second explicit value may
             # conflict, but a lone extra field must not replace MCP's default scope.
             hints = (hint, args.get("chain")) if hint else (hint,)
@@ -1187,10 +1203,15 @@ async def _call_tool(req_id, params, *, modern=False):
             message = str(e)
             if _assessment_scope_error(e):
                 message = "assessment_scope_unconfirmed: " + message
-        return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        reply = _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        reason = 109 if _assessment_scope_error(e) else 110
+        if type(e) is risk._AssessmentInputError:
+            reason = e.reason
+        return _tool_failure(name, reply, reason)
     except Exception as e:  # noqa: BLE001
         message = "Tool execution failed." if modern else "Tool execution failed: %s" % e
-        return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        reply = _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        return _tool_failure(name, reply, 111)
 
     payload = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     # structuredContent must be an object, so wrap array results in one
