@@ -232,8 +232,8 @@ _STALE_CAPS_CONFIDENCE = True
 # A context variable is per-task, and each request is its own task.
 _STALE_HITS = contextvars.ContextVar("vetagent_stale_hits")
 _CACHE_RESIDENCE = contextvars.ContextVar("vetagent_cache_residence", default=0)
-# Only liquidity needs the timestamp of the selected market row. The request-wide
-# cache age also covers lookups that end up contributing no selected market.
+# Track which rows came from a failed refresh and, for liquidity, when they were read.
+# The request-wide cache age also covers lookups that contributed no selected market.
 _LIQUIDITY_MARKET_READS = contextvars.ContextVar("vetagent_liquidity_market_reads", default=None)
 
 
@@ -355,6 +355,11 @@ def _failed(*names):
         # Ours, and fixable in one command: say so instead of letting it read as theirs.
         detail = ", ".join(x for x in (detail, "coingecko key set but unusable") if x)
     return _gap(_UPSTREAM_FAILED) + (" (%s)" % detail if detail else "")
+
+
+def _failed_refresh_gap(dimension, source):
+    return {"dimension": dimension, "source": source,
+            "reason": _gap(_UPSTREAM_FAILED, "refresh failed, cached response used")}
 
 
 def _begin_request():
@@ -840,7 +845,7 @@ _ABOUT_TOKEN = "about the token"
 #                          the cure
 #   about the token        what we got back does not contain it. A finding, or the
 #                          absence of one; either way no retry closes it
-#   sell evidence conflict  returned sell observations disagree and need manual review
+#   sell evidence conflict  sell observations disagree with each other or the assessed subject
 #
 # `_finalize` and `_unknown_guidance` both route on these prefixes, which is why an
 # ill-fitting one is not a wording problem: it changes what the caller is told to do.
@@ -940,7 +945,7 @@ def _driver_phrase(driver):
     return '"%s" (%s)' % (_ascii_safe(driver["name"], 60), _ascii_safe(driver["category"], 24))
 
 
-def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
+def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None, failed_refreshes=()):
     """Roll everything up. Fail closed: a missing critical dimension means unknown,
     never an optimistic default.
     """
@@ -1091,6 +1096,12 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
             "unknown": "Not assessed. A critical check could not be completed, so this is NOT a low-risk result and must not justify a trade. See evidence.data_gaps.",
         }[level])
     if level == "unknown":
+        # Stale evidence still participated in scoring. A retry can refresh it,
+        # but cannot resolve a contradiction about the simulation's subject.
+        if failed_refreshes:
+            reported_gaps = list(reported_gaps)
+            reported_gaps.extend(_failed_refresh_gap(dim, name) for dim, name in failed_refreshes)
+            evidence["data_gaps"] = reported_gaps
         _unknown_guidance(result, reported_gaps)
         # An `unknown` used to end there, and everything the engine DID find stayed in
         # signals[] where only a caller who walks the list would see it. On Solana that
@@ -1108,6 +1119,9 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
                 if (worst_named["category"] == "honeypot"
                         and (evidence.get("honeypot") or {}).get("is_honeypot") is True):
                     observation = _sell_observation(evidence, data_gaps, include_holder=False)
+    elif level == "high" and _has_subject_conflict(data_gaps):
+        evidence["sell_evidence_conflict"] = True
+        result["recommendation"] += " " + _SELL_SUBJECT_REVIEW + "."
     if level != "low" and observation:
         result["recommendation"] += " " + observation
     if evidence.get("pools_all_empty"):
@@ -1221,7 +1235,8 @@ def _unknown_guidance(result, data_gaps):
     # More than one kind: a clause for each, in the order a caller acts on them.
     parts = []
     if conflicts:
-        parts.append("Sell evidence conflict requires manual review before proceeding")
+        parts.append(_SELL_SUBJECT_REVIEW if _has_subject_conflict(conflicts)
+                     else "Sell evidence conflict requires manual review before proceeding")
     if not_covered:
         parts.append("%s: that is our coverage, not a finding about the token%s"
                      % (_not_covered_clause(not_covered),
@@ -3215,6 +3230,14 @@ def _declared_pool_sides(venue):
 _SELL_ERROR_CONFLICT = "simulation success conflicts with a reported error"
 _SELL_SUMMARY_CONFLICT = "simulation conflicts with the upstream risk summary"
 _HOLDER_SELL_CONFLICT = "simulation conflicts with holder sell evidence"
+_SELL_SUBJECT_ISSUE = "response identifies another token or chain"
+_SELL_SUBJECT_REVIEW = ("The simulation identified another token or chain. "
+                        "Check the token address and network during manual review")
+
+
+def _has_subject_conflict(gaps):
+    reason = _gap(_EVIDENCE_CONFLICT, _SELL_SUBJECT_ISSUE)
+    return any(g.get("reason") == reason for g in gaps)
 
 
 def _sell_evidence_issue(hp, address, chain, pool=None):
@@ -3233,7 +3256,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
             or chain_id is not None and any(
                 key in item and str(item[key]) != str(chain_id)
                 for item, key in ((network, "id"), (venue, "chainId")))):
-        return "response identifies another token or chain"
+        return _SELL_SUBJECT_ISSUE
     venue_info = venue.get("pair", {})
     if not isinstance(venue_info, dict):
         return "invalid response structure"
@@ -3241,7 +3264,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
     if any(not isinstance(side, str) or not _looks_evm(side) for side in sides):
         return "invalid response structure"
     if len(sides) == 2 and address.lower() not in {side.lower() for side in sides}:
-        return "response identifies another token or chain"
+        return _SELL_SUBJECT_ISSUE
     if pool and any(key in item and str(item[key]).lower() != pool.lower()
                     for item, key in ((hp, "pairAddress"), (venue, "address"),
                                       (venue_info, "address"))):
@@ -3297,9 +3320,33 @@ def _sell_evidence_conflicts(issue):
     return [part for part in (issue or "").split("; ") if part in conflicts]
 
 
+def _confirmed_subject_conflict(hp, address, chain):
+    """For a rejected response only. One malformed field cannot cancel a valid contradiction."""
+    if not isinstance(hp, dict):
+        return False
+    target = address.lower()
+    token = hp.get("token")
+    claimed = token.get("address") if isinstance(token, dict) else None
+    if isinstance(claimed, str) and _EVM_RE.fullmatch(claimed) and claimed.lower() != target:
+        return True
+    expected = _SIMULATOR_CHAIN_IDS.get(chain)
+    # A contradiction needs the same 20-digit bound for integers as the
+    # decimal strings accepted by _reported_simulator_identity.
+    if expected and any(value != expected and value < 10**20
+                        for value in _reported_simulator_identity(hp)["chain_ids"]):
+        return True
+    pair = hp.get("pair")
+    venue = pair.get("pair") if isinstance(pair, dict) else None
+    if not isinstance(venue, dict):
+        return False
+    sides = {s.lower() for s in _declared_pool_sides(venue) if isinstance(s, str) and _EVM_RE.fullmatch(s)}
+    return len(sides) == 2 and target not in sides
+
+
 def _sell_evidence_gap(signals, data_gaps, issue):
     # Keep one scored warning for the response, even when several fields disagree.
-    kind = _EVIDENCE_CONFLICT if _sell_evidence_conflicts(issue) else _UPSTREAM_FAILED
+    conflict = issue == _SELL_SUBJECT_ISSUE or _sell_evidence_conflicts(issue)
+    kind = _EVIDENCE_CONFLICT if conflict else _UPSTREAM_FAILED
     data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                       "reason": _gap(kind, issue)})
     signals.append(_sig("warn", "Sellability unverified",
@@ -4763,12 +4810,24 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
                 return _fallback_market_rows(rows, address, network), source
         return None, only_source
 
-    ds = await _fetch_json("https://api.dexscreener.com/latest/dex/tokens/%s" % address)
+    # An empty answer has no rows on which to record its refresh status.
+    # Keep only the sources of accepted negatives and publish them only if
+    # the final answer relies on them. Several networks can share a source.
+    stale_empty = []
+
+    def note_empty(url, name):
+        if name not in stale_empty and any(hit == url for hit, _ in (_stale_hits() or ())):
+            stale_empty.append(name)
+
+    ds_url = "https://api.dexscreener.com/latest/dex/tokens/%s" % address
+    ds = await _fetch_json(ds_url)
     home_unreadable, want = False, ""
     primary = None
     if isinstance(ds, dict) and "pairs" in ds:
         rows = ds["pairs"] if ds["pairs"] is not None else []
         primary = _dex_market_rows(rows, address)
+        if primary == []:
+            note_empty(ds_url, "dexscreener")
     if network_selection and network_selection.get("lookup") == "incompatible_address":
         scope = _home_scope(primary, target=address)
         if scope and (scope[0].get("chainId") or "").lower() not in _FORK_OF:
@@ -4837,6 +4896,7 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
             answered = True
             if pools:
                 return pools, name
+            note_empty(url, name)
             break               # an answer, and it was empty: the next source is the same data
         if not answered:
             unanswered.append(net)
@@ -4848,6 +4908,8 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
         # DexScreener answered and lists nothing; the fallback could not be asked about at
         # least one network the token might be on. Nobody observed an absence there.
         return None, _UNCONFIRMED
+    if stale_empty and (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+        reads["stale_empty"] = stale_empty
     return [], "dexscreener"
 
 
@@ -4989,7 +5051,7 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
     chain_ids = reported["chain_ids"] | {_SIMULATOR_CHAIN_IDS[chain] for chain in contexts
                                          if chain in _SIMULATOR_CHAIN_IDS}
     identity_issue = _sell_evidence_issue(response, address, policy_chain) in (
-        "invalid response structure", "response identifies another token or chain", "invalid simulator metadata")
+        "invalid response structure", _SELL_SUBJECT_ISSUE, "invalid simulator metadata")
     same_pool = (market_pool and market_chain and reported["chain"] == market_chain
                  and reported["pool"] == market_pool.lower())
     reason = None
@@ -5137,6 +5199,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     zero_estimate = None
     hp, hp_chain, requested_chain, requested_pool, scope_retry = None, None, None, None, None
     recheck_gap = None
+    failed_refreshes = []
     adopted_response = "none"
 
     # Which chain this answer is about, recorded before anything is concluded from it.
@@ -5146,8 +5209,18 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     # whether or not any of them can be priced. Failing that, a hint we recognise. Failing
     # that, empty, and callers can see that we did not know.
     chain_hint, selection = _market_network_preference(address, chain_hint)
-    pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+    # A stale search or an unused fallback can share a host with the selected
+    # market. Retain the refresh status of the assessed rows themselves.
+    reads = {"cache_at": {}, "rows": {}}
+    tracking = _LIQUIDITY_MARKET_READS.set(reads)
+    try:
+        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+    finally:
+        _LIQUIDITY_MARKET_READS.reset(tracking)
     scope = _home_scope(pairs, chain_hint, address)
+    stale_market = any(reads["rows"].get(id(row), (None, None, False))[2] for row in scope)
+    stale_empty = reads.get("stale_empty", ())
+    del reads  # Release discarded listings before the remaining requests.
     observed_chain = ((scope[0].get("chainId") or "").lower() if scope else "")
     ambiguous_market = bool(selection and any((p.get("chainId") or "").lower() != observed_chain for p in scope))
     if ambiguous_market:
@@ -5182,6 +5255,12 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
                           "reason": _failed("dexscreener", "coingecko", "geckoterminal")})
         signals.append(_sig("warn", "Liquidity data unavailable",
                             "Both market data sources failed, so liquidity could not be assessed.", "no_liquidity"))
+    elif stale_empty:
+        # W58. A failed refresh leaves the current absence unconfirmed, even
+        # when every cached listing was empty. Classify it before no-trace scoring.
+        data_gaps.extend(_failed_refresh_gap("liquidity", name) for name in stale_empty)
+        signals.append(_sig("warn", "Market listing could not be refreshed",
+                            "A cached listing was empty. Current pair availability is unknown.", "no_liquidity"))
     elif not pairs:
         data_gaps.append({"dimension": "liquidity", "source": source,
                           "reason": _gap(_ABOUT_TOKEN, "no trading pair found")})
@@ -5344,7 +5423,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         # its own pool" is a more informative thing to report than "no record".
         hp_pair = _validated_pool_id(pool_id)
         issue = _sell_evidence_issue(hp, address, hp_chain)
-        unusable = issue in ("invalid response structure", "response identifies another token or chain")
+        unusable = issue in ("invalid response structure", _SELL_SUBJECT_ISSUE)
         supported = not hp_chain or hp_chain in _SIMULATOR_CHAINS
         # A first answer that never ran but still says honeypot is retried like any failed
         # simulation -- and remembered, because a clean trade on our pool does not settle
@@ -5375,7 +5454,16 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
                               "Sellability network unresolved",
                               "A network could not be established for the sell simulation.")
         elif unusable:
-            _sell_evidence_gap(signals, data_gaps, issue)
+            # A rejection is enough to withhold the result. Only valid declarations
+            # can establish that the simulator answered for a different subject.
+            subject_conflict = _confirmed_subject_conflict(hp, address, hp_chain)
+            detail = _SELL_SUBJECT_ISSUE if subject_conflict else "invalid response structure"
+            _sell_evidence_gap(signals, data_gaps, detail)
+            if subject_conflict:
+                if stale_market:
+                    failed_refreshes.append(("liquidity", source))
+                if any(url == hp_url for url, _ in (_stale_hits() or ())):
+                    failed_refreshes.append(("sellability", "honeypot.is"))
         else:
             if supported:
                 await _distinct_sellers(hp, evidence, address, displayed_market)
@@ -5453,7 +5541,8 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             "An upstream was unreachable, so up to %d seconds old data was used."
             % max(a for _, a in stale), "freshness"))
 
-    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap)
+    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap,
+                       failed_refreshes=failed_refreshes)
     if recheck_gap is not None:
         result["recommendation"] += " The requested-pool recheck was not adopted."
         if result["risk_level"] != "unknown":

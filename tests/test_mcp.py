@@ -6001,6 +6001,250 @@ def test_batch_strict_assessment_mcp_contract():
                   and "private" not in str(reply) and "Tool execution failed" not in str(reply))
 
 
+_F16_TOKEN = "0x" + "ef" * 20
+_F16_FLAG = "require_requested_network"
+_F16_ERROR = (["http", "assess_token_risk", "", "vetagent-manual-probe", "??", ""], [1.0, 1.0])
+
+
+def _f16_assess(route, query=(), body=None, *, token=_F16_TOKEN, limited=False):
+    """Send the original body text through the Worker and observe only local provider calls."""
+    from urllib.parse import urlencode
+    import test_http_telemetry as runtime
+    import test_risk as fixtures
+
+    reads, rows = [], []
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress="0x" + "ab" * 20,
+                quoteToken={"address": "0x" + "12" * 20, "symbol": ""})
+
+    async def fetch(url, *args, **kwargs):
+        reads.append("provider")
+        if "/latest/dex/tokens/" in url:
+            return {"pairs": [pair]}
+        if "honeypot.is" in url:
+            return fixtures._t092_report(pair["pairAddress"])
+        return [] if "/token-pairs/" in url else {"pairs": [], "data": []}
+
+    class Request(runtime.FakeRequest):
+        async def text(self):
+            if limited:
+                reads.append("denied body")
+            return body if isinstance(body, str) else json.dumps(body) if body is not None else ""
+
+        async def json(self):
+            return {"jsonrpc": "2.0", "id": 16, "method": "tools/call",
+                    "params": {"name": "assess_token_risk", "arguments": body}}
+
+    path = {"get": "/assess/" + token, "path": "/assess/" + token, "post": "/assess", "mcp": "/mcp"}[route]
+    request = Request("https://offline.invalid" + path + "?" + urlencode(query),
+                      method="GET" if route == "get" else "POST", headers={"x-mcp-client": "vetagent-manual-probe"})
+    with (patch.object(runtime.entry, "_record", lambda _, b, d: rows.append((b, d))),
+          patch.object(runtime.entry, "_limit_state", return_value="limited" if limited else "ok"),
+          patch.object(risk, "_fetch_json", fetch), patch.object(risk, "_owner_powers", return_value=None) as owner):
+        reply = asyncio.run(runtime.entry.Default().fetch(request))
+    return reply.status, json.loads(reply.body), bool(reads or owner.called), rows
+
+
+def _f16_refusal(tag, result, detail):
+    status, data, reads, rows = result
+    check("F16 " + tag + " rejects before reads with a single private error",
+          status == 400 and data == {"error": "invalid_request", "detail": detail}
+          and not reads and rows == [_F16_ERROR])
+
+
+def test_f16_assessment_rejects_mixed_subjects_before_lookup():
+    token, other, flag = _F16_TOKEN, "0x" + "cd" * 20, _F16_FLAG
+    chosen = {"address": token, "chain_hint": "eth", flag: True}
+    query = {"chain": "ethereum", flag: "on"}
+    detail = ("Use one address and network. Send chain_hint and require_requested_network "
+              "in the POST /assess JSON body or the address path's query.")
+    for route in ("post", "path"):
+        def send(active, alternate):
+            if route == "post":
+                return _f16_assess(route, alternate, {"address": token, **active})
+            return _f16_assess(route, active, alternate)
+
+        for i, (active, alternate) in enumerate((
+            ({"chain_hint": "bsc"}, {flag: True}),
+            ({}, {"chain": "bsc", flag: True}),
+            ({"chain": "bsc", flag: False}, {flag: True}),
+            ({"chain": "eth", flag: True}, {flag: False}),
+            ({"chain": "eth"}, {"chain_hint": "base"}),
+            ({"chain_hint": "base"}, {"chain": "eth"}),
+            ({"chain": "eth"}, {"chain": "eth", "chain_hint": "bsc"}),
+            ({}, {"chain_hint": "eth"}),
+            ({"chain": "unrecognized"}, {"chain": "unrecognized"}),
+            ({"chain_hint": "eth"}, {"chain": ""}),
+            ({"chain_hint": "eth"}, {"address": other}),
+            ({}, {"address": ""}),
+        )):
+            _f16_refusal("%s alternate %d" % (route, i), send(active, alternate), detail)
+
+    for index, repeated in enumerate((
+        [("address", token), ("address", other)],
+        [("chain", "mainnet"), ("chain", "bsc")],
+        [(flag, "yes"), (flag, "false")],
+    )):
+        for pairs in (repeated, repeated[::-1]):
+            _f16_refusal("repeated query %d" % index, _f16_assess("post", pairs, chosen), detail)
+    for value in ("", "auto", "2"):
+        _f16_refusal("bad query boolean", _f16_assess("post", {flag: value}, chosen),
+                     "require_requested_network must be true or false.")
+    for i, body in enumerate(({flag: "true"}, {flag: None}, {flag: 1}, {flag: []}, {"chain": {}},
+                              {"chain_hint": ["eth"]}, {"chain": None}, {"address": [token]}, {"address": None})):
+        _f16_refusal("invalid body type %d" % i, _f16_assess("path", query, body), detail)
+
+    for route in ("get", "path"):
+        for values in ((other, token), (token, other), ("",)):
+            _f16_refusal(route + " query address", _f16_assess(route, [("address", v) for v in values]), detail)
+    mint = "Q" + "aB" * 21
+    for original, changed in ((mint, mint.swapcase()), ("invalid", "INVALID")):
+        _f16_refusal("post case", _f16_assess("post", {"address": changed}, {"address": original}), detail)
+        _f16_refusal("get case", _f16_assess("get", {"address": changed}, token=original), detail)
+        _f16_refusal("path case", _f16_assess("path", body={"address": changed}, token=original), detail)
+
+
+def test_f16_assessment_rejects_duplicate_root_scope_names():
+    token, flag = _F16_TOKEN, _F16_FLAG
+    fields = {"address": token, "chain": "eth", "chain_hint": "eth", flag: True, "reference_pool_id": "0x" + "ab" * 20}
+    for key, other in (("address", "0x" + "cd" * 20), ("chain", "bsc"), ("chain_hint", "bsc"),
+                       (flag, False), ("reference_pool_id", "0x" + "cd" * 20)):
+        value = fields[key]
+        escaped = '"\\u%04x%s"' % (ord(key[0]), key[1:])
+        for route in ("post", "path"):
+            # The address path must not turn a duplicate-name parse failure into an absent body.
+            active = {k: v for k, v in fields.items() if k not in (key, "reference_pool_id")} if route == "post" else {}
+            for i, (first, last) in enumerate(((other, value), (value, other), (value, value))):
+                for name in (json.dumps(key), escaped):
+                    inner = [json.dumps(k) + ":" + json.dumps(v) for k, v in active.items()]
+                    raw = "{" + ",".join([json.dumps(key) + ":" + json.dumps(first), *inner,
+                                          name + ":" + json.dumps(last)]) + "}"
+                    query = {"chain": "eth", flag: "yes"} if route == "path" else {}
+                    result = _f16_assess(route, query, raw)
+                    _f16_refusal("%s duplicate %s %d" % (route, key, i), result,
+                                 "Provide each top-level assessment field only once in the JSON body.")
+
+
+def test_f16_assessment_keeps_compatible_placements_and_error_boundaries():
+    token, flag = _F16_TOKEN, _F16_FLAG
+    alias = "0x" + token[2:].upper()
+    strict = {"address": token, "chain_hint": "eth", flag: True}
+    query = {"chain": "mainnet", flag: "yes"}
+    tags = '"tag":1,"tag":2,"extra":{"address":1,"address":2,"chain":"bsc","chain":"base"}'
+    cases = [
+        ("post", {"client_tag": "example"}, strict),
+        ("post", {"chain_hint": "eth"}, {"address": token, "chain": " ETH "}),
+        ("post", {"address": token.upper()}, strict),
+        ("post", [("address", alias), ("address", token), ("chain", "erc20"), ("chain", "ETH"),
+                  (flag, "1"), (flag, "true")], strict),
+        ("post", {}, json.dumps(strict)[:-1] + "," + tags + "}"),
+        ("path", query, "{" + tags + "}"),
+        ("path", query, dict(strict, address=alias, chain="ethereum")),
+        ("path", {}, {flag: False}),
+        ("path", {}, None),
+        ("get", {"address": alias, **query}, None),
+        ("get", [("chain", "mainnet"), ("chain_hint", "eth")], None),
+        ("post", {}, {"address": token, "chain": "bsc"}),
+        ("get", {"chain": "bsc"}, None),
+        ("mcp", {}, strict),
+    ]
+    cases.extend(("post", {flag: s}, strict) for s in ("true", " YES ", "1", "on"))
+    cases.extend(("post", {flag: s}, {"address": token}) for s in ("false", " NO ", "0", "off"))
+    for i, (route, params, body) in enumerate(cases):
+        status, data, reads, rows = _f16_assess(route, params, body)
+        if route == "mcp":
+            data = data.get("result", {}).get("structuredContent", {})
+        check("F16 compatible %s %d preserves the assessed token and market" % (route, i),
+              status == 200 and reads and data.get("risk_level") == "low" and data.get("address") == token
+              and data.get("evidence", {}).get("chain_searched") == "ethereum"
+              and len(rows) == 1 and rows[0][0][1:3] == ["assess_token_risk", "low"] and rows[0][1] == [1.0, 0.0])
+
+    mint = "Q" + "aB" * 21
+    for route, params, body in (("post", {"address": mint}, {"address": mint}),
+                                ("path", {}, {"address": mint}), ("get", {"address": mint}, None)):
+        status, data, reads, rows = _f16_assess(route, params, body, token=mint)
+        check("F16 identical Solana " + route + " remains case sensitive",
+              status == 200 and reads and data.get("address") == mint and len(rows) == 1)
+
+    for route, params, body in (
+        ("post", {flag: "yes"}, dict(strict, chain_hint="bsc")),
+        ("path", {"chain": "bsc", flag: "1"}, {"chain_hint": "bnb", flag: True}),
+        ("get", {"chain": "bsc", flag: "on"}, None),
+        ("mcp", {}, dict(strict, chain_hint="bsc")),
+    ):
+        status, data, reads, rows = _f16_assess(route, params, body)
+        refused = (status == 200 and data.get("result", {}).get("isError") is True if route == "mcp"
+                   else status == 422 and rows == [_F16_ERROR])
+        check("F16 coherent strict " + route + " preserves a scope refusal after lookup",
+              refused and reads and "assessment_scope_unconfirmed" in str(data) and "risk_level" not in str(data))
+    for route in ("post", "path"):
+        status, data, reads, rows = _f16_assess(route, {flag: "yes"}, '{"chain":1,"chain":2}', limited=True)
+        check("F16 " + route + " denial precedes parsing",
+              status == 429 and data.get("error") == "rate_limited" and not reads and rows == [_F16_ERROR])
+
+
+def test_f16_assessment_path_distinguishes_an_unreadable_body_from_no_body():
+    from unittest.mock import AsyncMock
+    import test_http_telemetry as runtime
+
+    # Keep the conflicting fields unchanged, varying only an unrelated value.
+    digits = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    if 0 < digits <= 8192:
+        accepted, excessive = "1" * digits, "1" * (digits + 1)
+        read_excess = _f16_assess
+    else:
+        # Decoder nesting limits need not match Python's recursion limit.
+        # Refuse just this valid document when there is no small decimal bound.
+        accepted, excessive = "1", "2"
+
+        def read_excess(route, params, document):
+            def decode(text, **options):
+                if text == document:
+                    raise ValueError("synthetic decoder refusal")
+                return json.loads(text, **options)
+
+            with patch.object(runtime.entry, "json", wraps=json) as decoder:
+                decoder.loads.side_effect = decode
+                return _f16_assess(route, params, document)
+    flag = '"require_requested_network":true'
+    prefixes = (flag, flag + ',"require_requested_network":false', '"address":"' + "0x" + "cd" * 20 + '"')
+    query = {"chain_hint": "bsc"}
+    detail = "Send valid JSON or an empty body when posting to an assessment address path."
+    missing = {"error": 'POST /assess needs {"address": "0x..."}'}
+    for i, prefix in enumerate(prefixes):
+        start = "{" + prefix + ',"tag":'
+        status, data, reads, rows = _f16_assess("path", query, start + accepted + "}")
+        check("F16 read boundary %d still checks a parsed conflict" % i,
+              status == 400 and data.get("error") == "invalid_request" and not reads and rows == [_F16_ERROR])
+        _f16_refusal("read boundary %d" % i, read_excess("path", query, start + excessive + "}"), detail)
+
+    for i, text in enumerate((" ", "{", '{"client_tag":')):
+        _f16_refusal("read malformed %d" % i, _f16_assess("path", query, text), detail)
+    for i, text in enumerate(("", '{"client_tag":"ok"}', "null", "false", "0", "[]", '""')):
+        status, data, reads, rows = _f16_assess("path", query, text)
+        check("F16 read compatible body %d permits ordinary fallback" % i,
+              status == 200 and data.get("risk_level") == "low" and reads and len(rows) == 1)
+    bare_excess = '{"tag":' + excessive + "}"
+    for i, text in enumerate(("", "{", "null", "[]", bare_excess)):
+        read = read_excess if text == bare_excess else _f16_assess
+        status, data, reads, rows = read("post", query, text)
+        check("F16 read bare POST %d retains its missing-address reply" % i,
+              status == 400 and data == missing and not reads and rows == [_F16_ERROR])
+
+    for route, suffix in (("path", "/" + _F16_TOKEN), ("bare", "")):
+        request = runtime.FakeRequest("https://offline.invalid/assess" + suffix, method="POST",
+                                      headers={"x-mcp-client": "vetagent-manual-probe"})
+        request.text = AsyncMock(side_effect=OSError("private read error"))
+        rows = []
+        with (patch.object(runtime.entry, "_record", lambda _, b, d: rows.append((b, d))),
+              patch.object(risk, "_fetch_json", return_value={}) as fetch,
+              patch.object(risk, "_owner_powers", return_value=None) as owner):
+            reply = asyncio.run(runtime.entry.Default().fetch(request))
+        expected = {"error": "invalid_request", "detail": detail} if route == "path" else missing
+        check("F16 read failure on " + route + " is private and never retried",
+              request.text.await_count == 1 and reply.status == 400 and json.loads(reply.body) == expected
+              and not fetch.called and not owner.called and rows == [_F16_ERROR])
+
+
 def _t138_request(interface, args, *, pairs=(), simulation=None, duplicate=False, post_query=None):
     """Exercise the real Worker with synthetic responses and inspect its telemetry."""
     from urllib.parse import urlencode

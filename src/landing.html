@@ -48,8 +48,8 @@
      "acceptedAnswer":{"@type":"Answer","text":"Measured on 576 tokens: 1.9% of healthy tokens were flagged high (false positives), 20.7% of answers were unknown, and 21.2% of oracle-tagged centralised tokens were flagged high, mostly abandoned pools holding cents; USDT and WBTC themselves are rated low (4 of 4 benchmark rows). 26 of 30 cases with a dead outcome label were not rated low, though only 3 of 30 were rated high. The dead outcome label measures a sampled pool's historical decline in price and volume. Liquidity is estimated for the assessed pool. Verifying a sale in a specific pool, from a particular wallet, or for a particular amount requires separate evidence. Recall against deliberately adversarial contracts is measured on 17 tokens so far, 15 of which hold under a dollar, and is not yet a number worth quoting. The full method and the raw numbers are published in the repository."}},
     {"@type":"Question","name":"Is VetAgent free?",
      "acceptedAnswer":{"@type":"Answer","text":"Yes. The remote MCP endpoint and the HTTP API are free and require no account or key."}},
-    {"@type":"Question","name":"Does VetAgent log the tokens I look up?",
-     "acceptedAnswer":{"@type":"Answer","text":"No. The token address is used to query public data sources and then discarded with the response. Aggregate counts are kept — which tool was called, the resulting risk level, a coarse client name, country, and for an unknown answer which check could not run — but never the address, never an IP."}}
+    {"@type":"Question","name":"What happens to the addresses I look up?",
+     "acceptedAnswer":{"@type":"Answer","text":"New usage records exclude token and pool addresses. VetAgent may send these identifiers to data providers and cache them temporarily with the results. A GET lookup puts the address in the URL. Recheck liquidity also saves observations in your browser."}}
   ]
 }
 </script>
@@ -318,11 +318,11 @@
   token that simulates fine but cannot be sold, or buying the wrong token with the right name.
   Four upstream sources disagree with each other constantly; this collapses them into one verdict.</p>
 
-  <h3>Does it log the addresses I look up?</h3>
-  <p style="color:var(--dim);font-size:14px">No. That query reveals what you are about to trade,
-  so it is used to fetch public data and then discarded. We keep aggregate counts only — tool,
-  verdict, coarse client name, country, and for an unknown which check could not run. Never the
-  address, never an IP.
+  <h3>What happens to the addresses I look up?</h3>
+  <p style="color:var(--dim);font-size:14px">New usage records exclude token and pool addresses. VetAgent may send these
+  identifiers to data providers and cache them temporarily with the results. A GET
+  lookup puts the address in the URL. Recheck liquidity also saves observations in
+  your browser.
   <a href="/privacy">Privacy →</a></p>
 
   <h3>What does it <em>not</em> catch?</h3>
@@ -347,12 +347,10 @@
 </div>
 
 <div class="panel">
-  <h2>Using it? Tell me — I genuinely cannot tell.</h2>
+  <h2>Using it? Tell me what you are building.</h2>
   <p style="color:var(--dim);font-size:14px">
-    This server records no addresses, no identities and no token queries. That is a
-    deliberate trade and it stands — but the cost is real: from the logs I cannot
-    distinguish a person building something from a directory crawler, and most of the
-    traffic is crawlers. If you have wired this into anything, one line is genuinely
+    Usage counts alone cannot tell me whether a call came from a directory crawler
+    or a working integration. If you have wired this into anything, one line is genuinely
     useful, and I will tell you before anything changes under you.
   </p>
   <p style="color:var(--dim);font-size:14px;margin-top:10px">
@@ -365,8 +363,7 @@
     person.</span>
     <br>
     <a href="https://github.com/jakegu1/vetagent/issues">github.com/jakegu1/vetagent/issues</a>
-    <span style="color:var(--dim);font-size:13.5px"> — if you would rather it were public,
-    and no tracking either way.</span>
+    <span style="color:var(--dim);font-size:13.5px"> — if you would rather it were public.</span>
   </p>
 </div>
 

@@ -410,7 +410,8 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
             "sell_evidence_conflict": {"type": "boolean", "const": True,
-                                       "description": "Independent fields in the sell-simulation response disagree and need manual review."},
+                                       "description": "Sell evidence conflicts internally or with the assessed token "
+                                                      "or network. Review manually."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
             "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {
@@ -972,9 +973,9 @@ def _server_profile(version):
             "Building on this? The maintainer would like to know it is being used, "
             "and will tell you before anything changes under you: "
             "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
-            "signup, no tracking — "
-            "this server records no addresses, no token queries and no identities, "
-            "which is also why it cannot tell who you are unless you say."
+            "signup. New usage records exclude token and pool addresses. VetAgent may send "
+            "these identifiers to data providers and cache them temporarily with the results. "
+            "See https://vetagent.dev/privacy"
         ),
     }
 
@@ -1056,7 +1057,7 @@ async def handle_mcp_request(body, *, modern=False):
         return _ok(req_id, {"tools": TOOLS})
 
     if method == "tools/call":
-        return await _call_tool(req_id, params, modern=modern)
+        return await _call_tool(req_id, params, modern=modern, message=body)
 
     return _error(req_id, METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -1083,11 +1084,15 @@ def _assessment_reference(fields):
     return {"reference_pool_id": fields["reference_pool_id"]} if "reference_pool_id" in fields else {}
 
 
-async def _assess_request(address, hints, verbose, require_requested_network=False, **options):
+def _assessment_input_types(address, require_requested_network):
     if type(address) is not str:
         raise risk._AssessmentInputError(103, "address must be a token address string.")
     if type(require_requested_network) is not bool:
         raise risk._AssessmentInputError(106, "require_requested_network must be a boolean.")
+
+
+async def _assess_request(address, hints, verbose, require_requested_network=False, **options):
+    _assessment_input_types(address, require_requested_network)
     chain_hint, requested = None, ""
     for hint in hints:
         if hint is None:
@@ -1133,10 +1138,67 @@ def _discovery_options(args):
     return options
 
 
+_MCP_SCOPE_CORRECTION = ("Put all assessment inputs in params.arguments. Use chain_hint for the network "
+                         "and require_requested_network=true to require it.")
+
+
+def _mcp_assessment_hint(args):
+    """MCP accepts a repeated network name, never an implicit preference from REST's chain."""
+    hint = args.get("chain_hint")
+    strict = args.get("require_requested_network", False)
+    _assessment_input_types(args.get("address", ""), strict)
+    if "chain" not in args:
+        return hint
+    alias = args["chain"]
+    if hint is None or (type(hint) is str and not hint.strip()):
+        # A nonempty whitespace string historically let the second name through.
+        # Keep only the strict case: a different network still cannot yield a grade.
+        if (hint and strict and type(alias) is str
+                and risk._canonical_chain(alias) in risk._KNOWN_CHAINS):
+            return alias
+        raise risk._AssessmentInputError(114, _MCP_SCOPE_CORRECTION)
+    if type(hint) is not str or type(alias) is not str:
+        raise risk._AssessmentInputError(105, "chain_hint must be a network name string.")
+    network = risk._canonical_chain(hint)
+    # Strict mode already has its own unsupported-network rejection.
+    if risk._canonical_chain(alias) != network or (not strict and network not in risk._KNOWN_CHAINS):
+        raise risk._AssessmentInputError(105, "Conflicting assessment network values.")
+    return hint
+
+
+def _check_mcp_subject(args, hint, fields):
+    """Only direct repeats of the arguments are safe. Never inspect extension contents."""
+    _assessment_reference(fields)  # Reject selectors without adopting a misplaced reference.
+    for key, value in fields.items():
+        if key in ("address", "reference_pool_id"):
+            original = args.get(key)
+            if type(original) is str and type(value) is str:
+                if value == original:
+                    continue
+                evm = (risk._EVM_RE.fullmatch(original) if key == "address"
+                       else risk._validated_pool_id(original))
+                if evm and value.isascii() and value.lower() == original.lower():
+                    continue
+        elif key in ("chain", "chain_hint"):
+            network = risk._canonical_chain(value) if type(value) is str else ""
+            if network in risk._KNOWN_CHAINS and type(hint) is str and risk._canonical_chain(hint) == network:
+                continue
+        elif key == "require_requested_network":
+            if type(value) is not bool:
+                raise risk._AssessmentInputError(106, "require_requested_network must be a boolean.")
+            if value is args.get(key, False):
+                continue
+        else:
+            continue
+        raise risk._AssessmentInputError(114, _MCP_SCOPE_CORRECTION)
+
+
 def _modern_input_error(error):
     """Give correction hints without forwarding arbitrary validator or provider text."""
     if _assessment_scope_error(error):
         return "assessment_scope_unconfirmed: The requested network could not be confirmed."
+    if type(error) is risk._AssessmentInputError and error.reason == 114:
+        return _MCP_SCOPE_CORRECTION
     known = type(error) is ValueError or type(error) is risk._AssessmentInputError
     detail = error.args[0] if known and len(error.args) == 1 else None
     if type(detail) is str:
@@ -1159,7 +1221,7 @@ def _modern_input_error(error):
     return "Invalid tool arguments. Check the tool's input schema."
 
 
-async def _call_tool(req_id, params, *, modern=False):
+async def _call_tool(req_id, params, *, modern=False, message=None):
     name = params.get("name")
     args = params.get("arguments", {})
     if not isinstance(args, dict):
@@ -1170,12 +1232,14 @@ async def _call_tool(req_id, params, *, modern=False):
             hint = args.get("chain_hint")
             if "reference_pool_id" in args and (type(hint) is not str or not hint.strip()):
                 raise risk._AssessmentInputError(108, "reference_pool_id requires an explicit supported chain_hint.")
-            # Only REST documents chain as an alias. A second explicit value may
-            # conflict, but a lone extra field must not replace MCP's default scope.
-            hints = (hint, args.get("chain")) if hint else (hint,)
+            options = _assessment_reference(args)
+            hint = _mcp_assessment_hint(args)
+            _check_mcp_subject(args, hint, params)
+            if message is not None:
+                _check_mcp_subject(args, hint, message)
             result = await _assess_request(
-                args.get("address", ""), hints, _as_bool(args.get("verbose", False)),
-                args.get("require_requested_network", False), **_assessment_reference(args))
+                args.get("address", ""), (hint,), _as_bool(args.get("verbose", False)),
+                args.get("require_requested_network", False), **options)
         elif name == "get_token_liquidity":
             context = liquidity_comparison.validate_context(args.get("comparison_context", []))
             options = ({"include_known_address_balances": True}

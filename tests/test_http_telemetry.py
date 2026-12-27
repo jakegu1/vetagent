@@ -1965,6 +1965,447 @@ def test_t114_simulator_outage_is_a_visible_gap_without_risk_corroboration():
         asyncio.run(run())
 
 
+def test_rejected_simulator_subject_requires_identity_review():
+    # A requested token can itself be the pool the simulator chose. The two
+    # assets it actually traded then exclude the requested token.
+    address, pool, quote = _T115_TOKEN, _T115_POOL, _T115_QUOTE
+    other = "0x" + "ab" * 20
+    market = {"chainId": "base", "pairAddress": pool, "priceUsd": "1",
+              "baseToken": {"address": address}, "quoteToken": {"address": quote},
+              "liquidity": {"usd": 95000}, "txns": {"h24": {"buys": 10, "sells": 3}}}
+    pair = {"address": address, "token0": quote, "token1": other}
+    foreign = {"pair": {"chainId": "8453", "pair": pair}, "pairAddress": address,
+               "simulationSuccess": True, "honeypotResult": {"isHoneypot": False},
+               "simulationResult": {"buyTax": 0, "sellTax": 0}}
+    sell = "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=8453"
+    mismatch = "response identifies another token or chain"
+
+    async def call(body, surface="MCP", verbose=True, extra=None, *, listing=market, market_status=200, sell_status=200):
+        routes = {
+            "https://api.dexscreener.com/latest/dex/tokens/" + address:
+                ("market", market_status, {"pairs": [listing]}),
+            "https://api.geckoterminal.com/api/v2/networks/base/tokens/" + address + "/pools":
+                ("fallback", market_status, {"data": []}),
+            sell: ("sell", sell_status, body),
+            sell + "&pair=" + pool: ("retry", 404, {}),
+        }
+        return await _evidence_endpoint(surface, "assess_token_risk", address, "base", routes,
+                                        verbose=verbose, extra=extra)
+
+    async def run():
+        for surface in ("REST", "POST", "MCP"):
+            for verbose in (False, True):
+                for extra in ({}, {"require_requested_network": True},
+                              {"require_requested_network": True, "reference_pool_id": pool}):
+                    result, calls, status = await call(foreign, surface, verbose, extra)
+                    ev = result["evidence"]
+                    tag = "%s verbose=%s options=%d" % (surface, verbose, len(extra))
+                    warnings = [s for s in result["signals"] if s["severity"] == "warn"]
+                    check(tag + " keeps the original refusal and a single warning",
+                          status == 200 and calls == ["market", "sell"] and result["risk_level"] == "unknown"
+                          and result["risk_score"] == 30 and result["confidence"] == "low"
+                          and len(warnings) == 1 and warnings[0]["category"] == "sellability"
+                          and "honeypot" not in ev and "max_sell" not in ev and ev["pool_link"] == "unknown"
+                          and not any(s["name"] == "Buys and sells normally" for s in result["signals"]))
+                    if "reference_pool_id" in extra:
+                        ref = ev["reference_pool"]
+                        check(tag + " keeps the market but withholds simulator attribution",
+                              ref["assessment_market"]["relation"] == "same"
+                              and ref["simulator"] == {"relation": "unknown", "pool_id": None})
+                    advice = result["recommendation"].lower()
+                    check(tag + " calls for identity review without a timed retry",
+                          result["unknown_kind"] == "coverage" and result["next_action"] == "abstain"
+                          and "retry_after_seconds" not in result and ev.get("sell_evidence_conflict") is True
+                          and "token address and network" in advice and "manual review" in advice
+                          and "retry in about a minute" not in advice
+                          and entry._why_unknown(result) == "coverage|sellability:evidence conflict")
+
+        for label, fields, confirmed in (
+            ("different token", {"token": {"address": other}}, True),
+            ("different network", {"chain": {"id": "1"}}, True),
+            ("different pair network", {"pair": {"chainId": 56}, "chain": None}, True),
+            ("missing token structure", dict(foreign, token=None), True),
+            ("invalid chain structure", dict(foreign, chain=[]), True),
+            ("invalid pair structure", {"pair": None, "token": {"address": other}}, True),
+            ("matching token but contrary sides", dict(foreign, token={"address": address}), True),
+            ("missing declaration", {"token": {"address": None}}, False),
+            ("malformed address", {"token": {"address": other + "\n"}}, False),
+            ("unreadable network", {"chain": {"id": "bad"}}, False),
+            ("boolean network", {"chain": {"id": True}}, False),
+            ("same numeric network", {"chain": {"id": "08453"}}, False),
+            ("duplicate sides", {"pair": {"pair": dict(pair, token0="0x" + "AB" * 20)}}, False),
+            ("malformed side", {"pair": {"pair": dict(pair, token1=other + "\n")}}, False),
+            ("incomplete sides", {"pair": {"pair": {"token0": other, "token1": None}}}, False),
+        ):
+            result, calls, status = await call(fields)
+            ev = result["evidence"]
+            check(label + " distinguishes contradiction from invalid data",
+                  status == 200 and calls == ["market", "sell"] and result["risk_level"] == "unknown"
+                  and result["next_action"] == ("abstain" if confirmed else "retry")
+                  and ev.get("sell_evidence_conflict") is (True if confirmed else None)
+                  and (mismatch in ev["data_gaps"][0]["reason"]) == confirmed
+                  and any(mismatch in s["message"] for s in result["signals"]) == confirmed)
+
+        for label, body in (
+            ("adverse", dict(foreign, honeypotResult={"isHoneypot": True},
+                             holderAnalysis={"holders": 100, "failed": 100})),
+            ("failed", dict(foreign, simulationSuccess=False, simulationError="BUY_FAILED")),
+        ):
+            result, calls, _ = await call(body)
+            check(label + " foreign claims cannot rate the token or trigger a pool recheck",
+                  result["risk_level"] == "unknown" and result["risk_score"] == 30 and calls == ["market", "sell"]
+                  and result["next_action"] == "abstain" and "honeypot" not in result["evidence"])
+
+        same_token = dict(foreign, pair={"chainId": 8453, "pair": dict(pair, token1=address)})
+        result, calls, _ = await call(same_token)
+        check("a different pool for the same token keeps its original result",
+              result["risk_level"] == "low" and result["risk_score"] == 0 and calls == ["market", "sell"]
+              and result["evidence"]["pool_link"] == "different" and "sell_evidence_conflict" not in result["evidence"])
+        partial, _, _ = await call({"pair": {"pair": {"token0": other}}})
+        check("one side alone does not prove a subject conflict",
+              "sell_evidence_conflict" not in partial["evidence"] and partial["risk_level"] == "unknown")
+
+        thin = dict(market, liquidity={"usd": 1000}, pairCreatedAt=1793577600000,
+                    volume={"h24": 5}, txns={"h24": {"buys": 2, "sells": 1}})
+        high, calls, _ = await call(foreign, listing=thin)
+        check("independent market risk remains high despite the rejected simulation",
+              high["risk_level"] == "high" and high["risk_score"] == 78 and high["confidence"] == "low"
+              and not {"unknown_kind", "next_action", "retry_after_seconds"}.intersection(high)
+              and high["recommendation"].startswith("High risk") and calls == ["market", "sell"])
+        check("high also calls for manual identity review after its own risk advice",
+              high["evidence"].get("sell_evidence_conflict") is True and "manual review" in high["recommendation"]
+              and "token address and network" in high["recommendation"].lower())
+        outage, calls, _ = await call(foreign, sell_status=None)
+        check("a timeout retains its own retry and cannot prove a different subject",
+              outage["unknown_kind"] == "infrastructure" and outage["next_action"] == "retry"
+              and outage["retry_after_seconds"] == 60 and "sell_evidence_conflict" not in outage["evidence"]
+              and calls == ["market"] + ["sell"] * 3)
+        mixed, calls, _ = await call(foreign, market_status=503)
+        check("a separate market outage still merits its own timed retry",
+              mixed["risk_level"] == "unknown" and mixed["risk_score"] == 40 and mixed["unknown_kind"] == "mixed"
+              and mixed["next_action"] == "retry" and mixed["retry_after_seconds"] == 60
+              and mixed["evidence"].get("sell_evidence_conflict") is True
+              and "temporary failure" in mixed["recommendation"] and "manual review" in mixed["recommendation"]
+              and calls == ["market"] * 3 + ["fallback"] * 3 + ["sell"])
+
+    asyncio.run(run())
+
+
+async def _subject_refresh_case(body, *, cached=(), failed=(), age=75, code=429, thin=False):
+    """Use real refresh, fallback and request state with offline transport and storage."""
+    import json
+    import socket
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+
+    address = _T115_TOKEN
+    market = dict(chainId="base", pairAddress=_T115_POOL, priceUsd="1",
+                  baseToken=dict(address=address), quoteToken=dict(address=_T115_QUOTE),
+                  liquidity=dict(usd=95000), txns=dict(h24=dict(buys=10, sells=3)))
+    if thin:
+        market.update(liquidity=dict(usd=1000), pairCreatedAt=1793577600000,
+                      volume=dict(h24=5), txns=dict(h24=dict(buys=2, sells=1)))
+    if "search" in cached:
+        market["baseToken"]["symbol"] = "EXAMPLE"
+    dex = "https://api.dexscreener.com/latest/dex/"
+    routes = {
+        dex + "tokens/" + address: ("market", {"pairs": [market]}),
+        dex + "search?q=EXAMPLE": ("search", {"pairs": []}),
+        "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=8453": ("sell", body),
+    }
+    calls = []
+
+    def deny(*args, **kwargs):
+        raise AssertionError("unexpected I/O in refresh test")
+
+    async def cache(url):
+        name, data = routes[url]
+        return (data, age) if name in cached else (None, None)
+
+    async def fetch(url, **kwargs):
+        name, data = routes[url]
+        calls.append(name)
+        status = code if name in failed else 200
+        if status is None:
+            raise TimeoutError
+
+        async def content():
+            return json.dumps(data if status == 200 else {})
+
+        return types.SimpleNamespace(status=status, text=content)
+
+    async def noop(*args, **kwargs):
+        pass
+
+    request = FakeRequest("https://offline.invalid/assess/" + address + "?chain=base")
+    pin = risk._BENCH_NOW.set(datetime(2026, 11, 10, tzinfo=timezone.utc))
+    try:
+        with patch.object(socket.socket, "connect", deny), patch.object(socket, "getaddrinfo", deny), \
+                patch.object(subprocess, "Popen", deny), patch.object(risk, "cf_fetch", fetch), \
+                patch.object(risk, "_cache_get", cache), patch.object(risk, "_cache_put", noop), \
+                patch.object(risk, "_owner_powers", noop), patch.object(entry, "_record"), \
+                patch.object(asyncio, "sleep", noop), patch.dict(risk._ONCHAIN, {"key": "", "unusable": False}):
+            response = await entry.Default().fetch(request)
+    finally:
+        risk._BENCH_NOW.reset(pin)
+    assert response.status == 200
+    return json.loads(response.body), calls
+
+
+def test_subject_conflict_keeps_failed_refresh():
+    wrong = dict(simulationSuccess=True, simulationResult=dict(buyTax=0, sellTax=0),
+                 honeypotResult=dict(isHoneypot=False),
+                 pair=dict(chainId=8453, pair=dict(address=_T115_TOKEN, token0=_T115_QUOTE, token1="0x" + "ab" * 20)))
+    sources = {"market": ("liquidity", "dexscreener"), "sell": ("sellability", "honeypot.is")}
+    hosts = {"market": "api.dexscreener.com", "sell": "api.honeypot.is"}
+
+    async def run():
+        for name, code, age in (("sell", 429, 75), ("market", 503, 75),
+                                ("sell", None, 60.1), ("market", 429, 900)):
+            result, calls = await _subject_refresh_case(wrong, cached=[name], failed=[name], age=age, code=code)
+            ev = result["evidence"]
+            tag = "F1 refresh %s %s age=%s " % (name, code, age)
+            expected = [key for key in ("market", "sell") for _ in range(3 if key == name and code != 429 else 1)]
+            warnings = [s["category"] for s in result["signals"] if s["severity"] == "warn"]
+            check(tag + "preserves scoring and disclosure",
+                  calls == expected and result["risk_level"] == "unknown" and result["risk_score"] == 30
+                  and result["confidence"] == "low" and warnings == ["sellability"]
+                  and result["evidence_max_age_seconds"] == (61 if age == 60.1 else age)
+                  and ev["served_stale"] == [{"source": hosts[name], "age_seconds": int(age)}])
+            advice = result["recommendation"].lower()
+            gaps = ev["data_gaps"]
+            failures = [g for g in gaps if g["reason"].startswith("upstream request failed")]
+            check(tag + "separates outage and manual review",
+                  result["unknown_kind"] == "mixed" and result["next_action"] == "retry"
+                  and result.get("retry_after_seconds") == 60 and ev.get("sell_evidence_conflict") is True
+                  and "manual review" in advice and "token address and network" in advice
+                  and "only for the temporary failure" in advice and "do not retry" not in advice
+                  and len(gaps) == 2 and len(failures) == 1
+                  and (failures[0]["dimension"], failures[0]["source"]) == sources[name]
+                  and "https" not in str(gaps) and _T115_TOKEN not in str(gaps)
+                  and any(g["reason"].startswith("sell evidence conflict:") for g in gaps))
+
+        both, calls = await _subject_refresh_case(wrong, cached=sources, failed=sources)
+        gaps = both["evidence"]["data_gaps"]
+        check("F1 refresh two failures still merit just one retry",
+              calls == ["market", "sell"] and both["risk_score"] == 30 and both["unknown_kind"] == "mixed"
+              and both["next_action"] == "retry" and both.get("retry_after_seconds") == 60
+              and "manual review" in both["recommendation"] and len(gaps) == 3
+              and {(g["dimension"], g["source"]) for g in gaps if g["reason"].startswith("upstream request failed")}
+              == set(sources.values()))
+
+        for name, age, failed, expected in (
+            ("market", 60, ["market"], ["sell"]), ("sell", 60, ["sell"], ["market"]),
+            ("search", 75, ["search"], ["market", "search", "sell"]),
+            ("sell", 75, [], ["market", "sell"]), ("", 0, [], ["market", "sell"]),
+        ):
+            result, calls = await _subject_refresh_case(wrong, cached=[name], failed=failed, age=age)
+            ev = result["evidence"]
+            check("F1 refresh %s age=%d no critical outage" % (name or "isolated", age),
+                  calls == expected and result["unknown_kind"] == "coverage" and result["next_action"] == "abstain"
+                  and "retry_after_seconds" not in result and "manual review" in result["recommendation"]
+                  and ("served_stale" in ev) == (name == "search") and len(ev["data_gaps"]) == 1
+                  and ev.get("sell_evidence_conflict") is True)
+
+        outage, calls = await _subject_refresh_case(wrong, cached=["sell"], failed=["sell"], age=901)
+        check("F1 refresh expired cache cannot prove a conflict",
+              calls == ["market", "sell"] and outage["unknown_kind"] == "infrastructure"
+              and outage["next_action"] == "retry" and outage.get("retry_after_seconds") == 60
+              and not {"served_stale", "sell_evidence_conflict"}.intersection(outage["evidence"]))
+        high, calls = await _subject_refresh_case(wrong, cached=["sell"], failed=["sell"], thin=True)
+        check("F1 refresh independent high keeps its advice",
+              calls == ["market", "sell"] and high["risk_level"] == "high" and high["risk_score"] == 78
+              and high["confidence"] == "low" and high["recommendation"].startswith("High risk")
+              and "manual review" in high["recommendation"] and "served_stale" in high["evidence"]
+              and len(high["evidence"]["data_gaps"]) == 1
+              and not {"unknown_kind", "next_action", "retry_after_seconds"}.intersection(high))
+
+    asyncio.run(run())
+
+
+def test_subject_conflict_rejects_oversized_chain():
+    clean = dict(simulationSuccess=True, simulationResult=dict(buyTax=0, sellTax=0),
+                 honeypotResult=dict(isHoneypot=False))
+    other = "0x" + "ab" * 20
+    limit = 10**20
+    mismatch = "response identifies another token or chain"
+
+    async def run():
+        for convert in (int, str):
+            large = convert(limit)
+            network = {"id": large}
+            for name, fields, confirmed in (
+                ("network", dict(chain=network), False),
+                ("pair", dict(pair=dict(chainId=large)), False),
+                ("both", dict(chain=network, pair=dict(chainId=large)), False),
+                ("last valid", dict(chain=dict(id=convert(limit - 1))), True),
+                ("independent chain", dict(chain=network, pair=dict(chainId=1)), True),
+                ("independent token", dict(chain=network, token=dict(address=other)), True),
+                ("independent sides", dict(chain=network, pair=dict(pair=dict(token0=_T115_QUOTE, token1=other))), True),
+            ):
+                body = dict(clean, **fields)
+                result, calls = await _subject_refresh_case(body)
+                ev = result["evidence"]
+                tag = "F1 chain %s %s " % (convert.__name__, name)
+                check(tag + "preserves the original refusal",
+                      calls == ["market", "sell"] and result["risk_level"] == "unknown"
+                      and result["risk_score"] == 30 and result["confidence"] == "low"
+                      and "honeypot" not in ev and ev["pool_link"] == "unknown"
+                      and risk._sell_evidence_issue(body, _T115_TOKEN, "base") == mismatch)
+                check(tag + "requires a valid contradiction",
+                      result["unknown_kind"] == ("coverage" if confirmed else "infrastructure")
+                      and result["next_action"] == ("abstain" if confirmed else "retry")
+                      and result.get("retry_after_seconds") == (None if confirmed else 60)
+                      and ev.get("sell_evidence_conflict") is (True if confirmed else None)
+                      and ("manual review" in result["recommendation"]) == confirmed
+                      and (mismatch in ev["data_gaps"][0]["reason"]) == confirmed)
+            identity = risk._reported_simulator_identity(dict(chain=network))
+            check("F1 chain %s preserves pool correlation inputs" % convert.__name__,
+                  identity["invalid_response"] is (convert is str)
+                  and identity["chain_ids"] == ({large} if convert is int else set()))
+
+    asyncio.run(run())
+
+
+async def _empty_market_case(surface, cached, *, age=75, chain="base", nullable=False,
+                             listed=False, missing=False, verbose=False):
+    """Exercise the actual stale-on-error path with an empty primary listing."""
+    import json
+    import socket
+    from unittest.mock import patch
+
+    address, pool = _T115_TOKEN, _T115_POOL
+    fallback = dict(id="base_" + pool, attributes=dict(address=pool, base_token_price_usd="1",
+                    reserve_in_usd="95000", transactions=dict(h24=dict(buys=10, sells=3))),
+                    relationships=dict(base_token=dict(data=dict(id="base_" + address)),
+                                       quote_token=dict(data=dict(id="base_" + _T115_QUOTE))))
+    sell = "https://api.honeypot.is/v2/IsHoneypot?address=" + address + ("&chainID=8453" if chain else "")
+    routes = {
+        "https://api.dexscreener.com/latest/dex/tokens/" + address: ("dex", {"pairs": None if nullable else []}),
+        sell: ("sell", {"token": {"address": "0x" + "ab" * 20}, "simulationSuccess": True}),
+    }
+    for net in ("eth", "base", "bsc", "polygon_pos"):
+        url = "https://api.geckoterminal.com/api/v2/networks/%s/tokens/%s/pools" % (net, address)
+        routes[url] = net, {"data": [fallback] if listed and net == "base" else []}
+    args = dict(address=address, verbose=verbose)
+    if chain:
+        args["chain_hint"] = chain
+    calls = []
+
+    class Request(FakeRequest):
+        async def text(self):
+            return json.dumps(args)
+
+        async def json(self):
+            return dict(jsonrpc="2.0", id=1, method="tools/call",
+                        params=dict(name="assess_token_risk", arguments=args))
+
+    def deny(*args, **kwargs):
+        raise AssertionError("unexpected I/O in empty market test")
+
+    async def cache(url):
+        label, body = routes[url]
+        return (body, age) if label in cached else (None, None)
+
+    async def fetch(url, **kwargs):
+        label, body = routes[url]
+        calls.append(label)
+        status = 404 if missing and label == "base" else 429 if label in cached else 200
+
+        async def content():
+            return json.dumps(body if status == 200 else {})
+
+        return types.SimpleNamespace(status=status, text=content)
+
+    async def noop(*args, **kwargs):
+        pass
+
+    origin = "https://offline.invalid"
+    request = (Request(origin + "/assess/" + address + "?chain=base&verbose=" + str(verbose).lower())
+               if surface == "GET" else Request(origin + ("/mcp" if surface == "MCP" else "/assess"), "POST"))
+    with patch.object(socket.socket, "connect", deny), patch.object(socket, "getaddrinfo", deny), \
+            patch.object(subprocess, "Popen", deny), patch.object(risk, "cf_fetch", fetch), \
+            patch.object(risk, "_cache_get", cache), patch.object(risk, "_cache_put", noop), \
+            patch.object(risk, "_owner_powers", noop), patch.object(entry, "_record"), \
+            patch.object(asyncio, "sleep", noop), patch.dict(risk._ONCHAIN, {"key": "", "unusable": False}):
+        response = await entry.Default().fetch(request)
+    result = json.loads(response.body)
+    if surface == "MCP":
+        result = result["result"]["structuredContent"]
+    return result, calls, response.status
+
+
+def test_subject_conflict_keeps_stale_empty_market_retry():
+    """An empty listing can depend on a failed refresh even though it has no rows."""
+    dex, gt = ("liquidity", "dexscreener"), ("liquidity", "geckoterminal")
+    sell = "sellability", "honeypot.is"
+    usual = ["dex", "base", "sell"]
+
+    async def run():
+        for surface, cached, failures, options in (
+            ("GET", ("dex",), [dex], {}),
+            ("POST", ("base",), [gt], {"verbose": True}),
+            ("MCP", ("dex", "base"), [dex, gt], {"age": 900}),
+            ("MCP", ("dex",), [dex], {"nullable": True, "missing": True}),
+            ("GET", ("base", "sell"), [gt, sell], {"verbose": True}),
+            ("POST", ("eth", "bsc"), [gt], {"chain": None}),
+        ):
+            result, calls, status = await _empty_market_case(surface, cached, **options)
+            ev = result["evidence"]
+            tag = "F1 empty %s %s " % (surface, ",".join(cached))
+            expected = usual if "chain" not in options else ["dex", "eth", "base", "bsc", "polygon_pos", "sell"]
+            check(tag + "preserves status, scoring, warnings and request budget",
+                  status == 200 and calls == expected and result["risk_level"] == "unknown"
+                  and result["risk_score"] == 40 and result["confidence"] == "low"
+                  and [s["category"] for s in result["signals"] if s["severity"] == "warn"]
+                  == ["no_liquidity", "sellability"] and "honeypot" not in ev
+                  and len(ev.get("served_stale", ())) == len(cached)
+                  and result["evidence_max_age_seconds"] == options.get("age", 75))
+            gaps = ev["data_gaps"]
+            reported = [(g["dimension"], g["source"]) for g in gaps
+                        if g["reason"].startswith("upstream request failed: refresh failed")]
+            check(tag + "reports each failed refresh once alongside the conflict",
+                  sorted(reported) == sorted(failures) and len(gaps) == len(failures) + 1
+                  and any(g["reason"].startswith("sell evidence conflict:") for g in gaps)
+                  and ev.get("sell_evidence_conflict") is True and "https" not in str(gaps)
+                  and _T115_TOKEN not in str(gaps))
+            advice = result["recommendation"].lower()
+            check(tag + "retries only the temporary failure and withholds present absence",
+                  result["unknown_kind"] == "mixed" and result["next_action"] == "retry"
+                  and result.get("retry_after_seconds") == 60 and "manual review" in advice
+                  and "token address and network" in advice and "only for the temporary failure" in advice
+                  and "automated actions paused" in advice and "do not retry" not in advice
+                  and "no source can see this token" not in advice and "that is about the token" not in advice
+                  and "seconds old" in advice)
+
+        for label, cached, options, expected in (
+            ("live", (), {}, usual),
+            ("fresh cache", ("dex", "base"), {"age": 60}, ["sell"]),
+            ("fallback 404", ("base",), {"missing": True}, usual),
+            ("fresh listing", ("dex",), {"listed": True}, usual),
+        ):
+            result, calls, status = await _empty_market_case("GET", cached, **options)
+            ev = result["evidence"]
+            listed = bool(options.get("listed"))
+            check("F1 empty " + label + " adds no retry",
+                  status == 200 and calls == expected and result["risk_level"] == "unknown"
+                  and result["risk_score"] == (30 if listed else 40) and result["unknown_kind"] == "coverage"
+                  and result["next_action"] == "abstain" and "retry_after_seconds" not in result
+                  and ev.get("sell_evidence_conflict") is True and "manual review" in result["recommendation"]
+                  and ("served_stale" in ev) == listed and len(ev["data_gaps"]) == (1 if listed else 2)
+                  and ev.get("liquidity_source") == ("geckoterminal" if listed else None))
+
+        expired, calls, status = await _empty_market_case("MCP", ("base",), age=901)
+        gaps = expired["evidence"]["data_gaps"]
+        check("F1 empty expired fallback remains an unanswered lookup",
+              status == 200 and calls == usual and expired["unknown_kind"] == "mixed"
+              and expired["next_action"] == "retry" and expired.get("retry_after_seconds") == 60
+              and "served_stale" not in expired["evidence"] and len(gaps) == 2
+              and gaps[0]["source"] == "dexscreener+geckoterminal" and "did not answer" in gaps[0]["reason"])
+
+    asyncio.run(run())
+
+
 def test_holder_sell_conflict_stops_retries_on_every_assessment_route():
     from test_mcp import _a2_module, _a2_envelope
 
@@ -3781,6 +4222,436 @@ def test_f21_batch_attribution_and_sink_failure():
                 delivered = replies
             else:
                 check("F21 unavailable sink preserves all replies " + sink, delivered == replies)
+
+
+def test_f25_assessment_scope_on_both_transports():
+    """The only listing is on Ethereum. A misplaced instruction must never reach it."""
+    import json
+    from unittest.mock import patch
+    import test_risk as fixtures
+
+    token, pool = "0x" + "ef" * 20, "0x" + "ab" * 20
+    mint, venue = "Q" + "aB" * 21, "R" + "bC" * 21
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress=pool)
+    bare = dict(address=token)
+    hinted = dict(bare, chain_hint="eth")
+    strict = dict(hinted, require_requested_network=True)
+    reference = dict(strict, reference_pool_id=pool)
+    solana = dict(reference, address=mint, chain_hint="solana", reference_pool_id=venue)
+    misplaced = ("Put all assessment inputs in params.arguments. Use chain_hint for the network "
+                 "and require_requested_network=true to require it.")
+    reads, points = [], []
+    worker = entry.Default()
+    worker.env = types.SimpleNamespace(CALL_LIMITER=_Limiter(1000),
+                                       ANALYTICS=types.SimpleNamespace(writeDataPoint=points.append))
+
+    async def fetch(url, *args, **options):
+        reads.append("provider")
+        if "/latest/dex/tokens/" in url:
+            return {"pairs": [pair]}
+        if "honeypot.is" in url:
+            return fixtures._t092_report(pool)
+        return [] if "/token-pairs/" in url else {"pairs": [], "data": []}
+
+    async def send(args, modern, params=None, outer=None):
+        request = _f21_request(args, modern)
+        body = await request.json()
+        body["params"]["_meta"].update(progressToken=7, extension={"pair_id": "opaque"})
+        body["params"].update(params or {})
+        body.update(outer or {})
+        reads.clear()
+        points.clear()
+        owner.reset_mock()
+        reply = await worker.fetch(request)
+        wire = json.loads(reply.body)
+        result = wire.get("result", {})
+        ordinary = wire == {"jsonrpc": "2.0", "id": 7, "result": result}
+        return reply.status, result if ordinary else {}
+
+    def recorded(row):
+        blobs, doubles = row
+        return points == [{"blobs": blobs, "doubles": doubles, "indexes": blobs[:1]}]
+
+    async def refuse(label, args, modern, code, **fields):
+        status, result = await send(args, modern, **fields)
+        text = result.get("content", [{}])[0].get("text", "")
+        expected = {"isError": True, "content": [{"type": "text", "text": text}]}
+        if modern:
+            expected.update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": {
+                "name": "vetagent", "version": mcp_server.SERVER_VERSION, "title": "VetAgent"}})
+        check("F25 " + label + (" modern" if modern else " classic"),
+              status == 200 and result == expected and recorded(_risk_failure(code))
+              and not reads and not owner.called and bool(text) and (code != 114 or text == misplaced)
+              and not any(s in text for s in ("0x", mint, venue, "opaque", str(code))))
+
+    async def exercise(modern):
+        for i, extra in enumerate(({}, {"chain_hint": ""}, {"chain_hint": None}, {"chain_hint": " \t"},
+                                   {"require_requested_network": True},
+                                   {"chain_hint": "", "require_requested_network": True},
+                                   {"chain_hint": None, "require_requested_network": True})):
+            await refuse("spelling lone %d" % i, dict(bare, chain="bnb", **extra), modern, 114)
+        await refuse("spelling unknown", dict(bare, chain="opaque"), modern, 114)
+        for i, args in enumerate((dict(hinted, chain="bsc"), dict(hinted, chain=None), dict(hinted, chain=" "),
+                                  dict(hinted, chain="eth", chain_hint=1),
+                                  dict(bare, chain="opaque", chain_hint="opaque"))):
+            await refuse("spelling invalid %d" % i, args, modern, 105)
+        await refuse("control reference first", dict(reference, chain="eth", chain_hint=" "), modern, 108)
+
+        for where in ("params", "outer"):
+            cases = [
+                (bare, {"address": pool}), ({}, bare), (hinted, {"address": token + " "}),
+                (bare, {"chain": "bsc"}), (bare, {"chain_hint": "eth"}), (hinted, {"chain": "bsc"}),
+                (strict, {"chain_hint": "bsc"}), (hinted, {"chain_hint": []}),
+                (dict(bare, chain_hint="opaque"), {"chain_hint": "opaque"}),
+                (hinted, {"require_requested_network": True}), (strict, {"require_requested_network": False}),
+                (strict, {"reference_pool_id": pool}), (strict, {"reference_pool_id": None}),
+                (reference, {"reference_pool_id": pool[:-1]}), (reference, {"reference_pool_id": token}),
+                (solana, {"address": mint.swapcase()}), (solana, {"reference_pool_id": venue.swapcase()}),
+            ]
+            for i, (args, fields) in enumerate(cases):
+                await refuse("subject %s %d" % (where, i), args, modern, 114, **{where: fields})
+            for i, (args, value) in enumerate(((bare, 0), (strict, 1), (strict, "true"))):
+                await refuse("subject %s bool %d" % (where, i), args, modern, 106,
+                             **{where: {"require_requested_network": value}})
+            for key in ("market_ref", "pair_id", "market-ref[pool_id]"):
+                await refuse("selector " + where + " " + key, strict, modern, 107, **{where: {key: "opaque"}})
+
+        await refuse("subject mixed", strict, modern, 114, params={"chain": "eth"}, outer={"chain": "bsc"})
+        await refuse("subject legacy strict", dict(strict, chain_hint=" ", chain="eth"), modern, 114,
+                     outer={"require_requested_network": False})
+        for size in (20, 32):
+            ref = "0x" + "ab" * size
+            args = dict(reference, chain="mainnet", reference_pool_id=ref, extension={"chain": "opaque"})
+            repeat = dict(address=token.upper(), chain_hint=" ERC20 ", chain="ethereum",
+                          require_requested_network=True, reference_pool_id=ref.upper())
+            status, result = await send(args, modern, dict(repeat, progressToken=7), repeat)
+            answer = result.get("structuredContent", {})
+            check("F25 control corrected reference %d %s" % (size, modern),
+                  status == 200 and reads and answer.get("risk_level") == "low"
+                  and answer.get("evidence", {}).get("reference_pool", {}).get("pool_id") == ref
+                  and recorded(_usage_row("tools/call", "assess_token_risk", "low")))
+
+        status, result = await send(dict(bare, chain_hint="bnb"), modern,
+                                    {"require_requested_network": False, "tag": {"market_ref": None}},
+                                    {"chain": "bsc", "_meta": {"chain": "eth"}})
+        answer = result.get("structuredContent", {})
+        check("F25 control soft fallback %s" % modern,
+              status == 200 and reads and answer.get("risk_level") == "low"
+              and answer.get("network_selection", {}).get("status") == "different"
+              and answer.get("evidence", {}).get("chain_searched") == "ethereum"
+              and recorded(_usage_row("tools/call", "assess_token_risk", "low")))
+        for i, args in enumerate((dict(strict, chain_hint="bnb"), dict(strict, chain_hint=" \t", chain="bnb"))):
+            status, result = await send(args, modern)
+            check("F25 control strict %d %s" % (i, modern),
+                  status == 200 and reads and result.get("isError") is True and "structuredContent" not in result
+                  and "assessment_scope_unconfirmed" in str(result) and recorded(_risk_failure(109)))
+        with patch.object(risk, "assess", side_effect=ValueError(misplaced)):
+            await refuse("control text alone cannot assign a reason", bare, modern, 110)
+        with patch.object(risk, "assess", return_value={"risk_level": "medium"}):
+            status, result = await send(solana, modern, solana, solana)
+            check("F25 control equal Solana strings %s" % modern, status == 200
+                  and result.get("structuredContent") == {"risk_level": "medium"}
+                  and recorded(_usage_row("tools/call", "assess_token_risk", "medium")))
+
+    js = types.SimpleNamespace(Object=types.SimpleNamespace(fromEntries=dict))
+    ffi = types.SimpleNamespace(to_js=lambda obj, dict_converter: dict_converter(obj))
+    with (patch.dict(sys.modules, {"js": js, "pyodide.ffi": ffi}), patch.dict(risk._ONCHAIN),
+          patch.object(risk, "_fetch_json", fetch), patch.object(risk, "_owner_powers", return_value=None) as owner):
+        for mode in (False, True):
+            asyncio.run(exercise(mode))
+
+
+def test_f25_reason_provenance_and_batch_recovery():
+    import json
+    from unittest.mock import patch
+
+    args = {"address": "0x" + "ef" * 20, "chain_hint": "eth"}
+    tool = "assess_token_risk"
+    for code, expected in ((114, 114), (115, 199), (114.0, 199), (None, 199)):
+        async def dispatch(req_id, params, **kwargs):
+            reply = {"jsonrpc": "2.0", "id": req_id, "reason": 114, "result": {"isError": True, "failure": 114}}
+            return reply if code is None else mcp_server._CallFailure(reply, code)
+
+        with patch.object(mcp_server, "_call_tool", dispatch):
+            rows, _ = _usage_capture([_f21_request(args, mode) for mode in (False, True)])
+            check("F25 bound private reason %r" % code, rows == [_risk_failure(expected)] * 2)
+
+    batch = [_usage_message("tools/call", {"name": tool, "arguments": args}) | {"id": i} for i in range(5)]
+    batch[0]["chain"] = "bsc"
+    del batch[1]["id"]
+    batch[1]["address"] = "opaque"
+    batch[2]["params"]["name"] = "find_new_hot_pools"
+    batch[2]["params"]["chain"] = "bsc"
+    batch[3]["params"]["require_requested_network"] = True
+    rows, replies = _usage_capture([_usage_request(batch)])
+    wire = json.loads(replies[0][2])
+    check("F25 batch isolates notifications, discovery and corrected calls",
+          rows == [_risk_failure(114), _usage_row("tools/call"),
+                   _usage_row("tools/call", "find_new_hot_pools", "partial"),
+                   _risk_failure(114), _usage_row("tools/call", tool, "medium")]
+          and replies[0][0] == 200 and [item["id"] for item in wire] == [0, 2, 3, 4]
+          and [item["result"].get("isError", False) for item in wire] == [True, False, True, False])
+
+
+def test_stale_empty_market_cannot_confirm_no_trace():
+    """W58. A failed refresh cannot turn a missing sell record into a no-trace finding."""
+    import json
+    import socket
+    from unittest.mock import patch
+    from test_mcp import _t118_market_cache
+
+    address, pool = _T115_TOKEN, _T115_POOL
+    dex = "https://api.dexscreener.com/latest/dex/tokens/" + address
+    gt = "https://api.geckoterminal.com/api/v2/networks/base/tokens/" + address + "/pools"
+    sell = "https://api.honeypot.is/v2/IsHoneypot?address=" + address + "&chainID=8453"
+    providers = {dex: "dexscreener", gt: "geckoterminal"}
+    listed = dict(id="base_" + pool, attributes=dict(address=pool, base_token_price_usd="1",
+                  reserve_in_usd="95000", transactions=dict(h24=dict(buys=10, sells=3))),
+                  relationships=dict(base_token=dict(data=dict(id="base_" + address)),
+                                     quote_token=dict(data=dict(id="base_" + _T115_QUOTE))))
+    danger = dict(simulationSuccess=True, simulationResult=dict(buyTax=0, sellTax=100),
+                  honeypotResult=dict(isHoneypot=True))
+
+    async def assess(failed, *, age=120, nullable=False, fallback=None, simulator=None, mcp=False):
+        # The cache adapter stores serialized replies. The engine still decides when
+        # to read, refresh and reuse each one, and the real writer emits the point.
+        now = 1800000000
+        empty = {dex: {"pairs": None if nullable else []}, gt: {"data": []}}
+        cache = {} if age is None else {url: (now - age, data) for url, data in empty.items()}
+        routes = {dex: (200, empty[dex]), gt: fallback or (200, empty[gt]), sell: simulator or (404, {})}
+        routes.update({url: (429, {}) for url in failed})
+        request = (_f21_request(dict(address=address, chain_hint="base", verbose=True), modern=True)
+                   if mcp else _usage_request(path="/assess/" + address + "?chain=base"))
+        points = []
+        worker = entry.Default()
+        worker.env = types.SimpleNamespace(ANALYTICS=types.SimpleNamespace(writeDataPoint=points.append))
+        with (_t118_market_cache([now], cache, routes, reader=risk._fetch_json) as (calls, _),
+              patch.object(risk, "_owner_powers", return_value=None), patch.object(asyncio, "sleep") as delay,
+              patch.object(socket.socket, "connect", side_effect=AssertionError) as connect,
+              patch.object(socket, "getaddrinfo", side_effect=AssertionError) as resolve):
+            response = await worker.fetch(request)
+        reply = json.loads(response.body)
+        result = reply["result"]["structuredContent"] if mcp else reply
+        assert response.status == 200 and not delay.called and not connect.called and not resolve.called
+        assert calls == ([sell] if age == 60 else [dex, gt, sell])
+        return result, points
+
+    def recorded(points, method, verdict, why):
+        blobs, numbers = _usage_row(method, "assess_token_risk", verdict, why=why)
+        return points == [{"blobs": blobs, "doubles": numbers, "indexes": [method]}]
+
+    def retry(result):
+        return (result["risk_level"] == "unknown" and result["risk_score"] == 40
+                and result["confidence"] == "low" and result.get("unknown_kind") == "mixed"
+                and result.get("next_action") == "retry" and result.get("retry_after_seconds") == 60)
+
+    async def run():
+        for label, failed, options in (
+            ("primary", (dex,), {}),
+            ("fallback", (gt,), {"mcp": True}),
+            ("both", (dex, gt), {"age": 900}),
+            ("nullable and live fallback 404", (dex,), {"nullable": True, "fallback": (404, {}), "mcp": True}),
+        ):
+            result, points = await assess(failed, **options)
+            ev = result["evidence"]
+            gaps = ev["data_gaps"]
+            tag = "F26 " + label + " "
+            check(tag + "keeps the 404 and attributes each failed refresh once",
+                  sorted(g["source"] for g in gaps if g["dimension"] == "liquidity"
+                         and g["reason"].startswith("upstream request failed: refresh failed"))
+                  == sorted(providers[url] for url in failed) and len(gaps) == len(failed) + 1
+                  and any(g["dimension"] == "sellability" and g["source"] == "honeypot.is"
+                          and "has no record" in g["reason"] for g in gaps))
+            age = options.get("age", 120)
+            check(tag + "discloses stale age with one warning and no current absence",
+                  len(ev.get("served_stale", ())) == len(failed) and result["evidence_max_age_seconds"] == age
+                  and "%d seconds old" % age in result["recommendation"]
+                  and [s["severity"] for s in result["signals"] if s["category"] == "no_liquidity"] == ["warn"]
+                  and all(phrase not in str(result).lower() for phrase in
+                          ("no trading pair found", "no pair was found", "no source can see this token",
+                           "nothing about this token can be verified")))
+            check(tag + "retries the outage and records only bounded gap classes",
+                  retry(result) and "retry in about a minute" in result["recommendation"].lower()
+                  and recorded(points, "tools/call" if options.get("mcp") else "http", "unknown",
+                               "mixed|liquidity:failed|sellability:no record"))
+
+        for age in (None, 901):
+            result, points = await assess((dex, gt), age=age)
+            check("F26 unavailable at age %s keeps the cold failure" % age,
+                  retry(result) and "served_stale" not in result["evidence"]
+                  and recorded(points, "http", "unknown",
+                               "mixed|liquidity:dexscreener 429,geckoterminal 429|sellability:no record"))
+        for label, failed, options in (("fresh cache", (dex, gt), {"age": 60}),
+                                       ("refreshed", (), {}), ("live 404", (), {"fallback": (404, {})})):
+            result, points = await assess(failed, **options)
+            check("F26 " + label + " still supports no trace",
+                  result["risk_level"] == "high" and result["risk_score"] == 70
+                  and "served_stale" not in result["evidence"] and "next_action" not in result
+                  and recorded(points, "http", "high", "driver=no_liquidity|liquidity:no pair|sellability:no record"))
+        result, points = await assess((dex,), fallback=(200, {"data": [listed]}))
+        check("F26 an available market displaces the stale negative",
+              result["risk_level"] == "unknown" and result["evidence"].get("liquidity_source") == "geckoterminal"
+              and result.get("next_action") == "abstain" and "retry_after_seconds" not in result
+              and recorded(points, "http", "unknown", "coverage|sellability:no record"))
+        result, points = await assess((gt,), simulator=(200, danger))
+        check("F26 a separate fatal finding survives without a false liquidity claim",
+              result["risk_level"] == "high" and result["risk_score"] == 100 and "next_action" not in result
+              and any(s["severity"] == "fatal" and s["category"] == "honeypot" for s in result["signals"])
+              and recorded(points, "http", "high", "driver=honeypot|liquidity:failed"))
+        clean = dict(simulationSuccess=True, simulationResult=dict(buyTax=0, sellTax=0),
+                     honeypotResult=dict(isHoneypot=False))
+        result, points = await assess((dex,), simulator=(200, clean))
+        check("F26 a clean sell cannot replace the missing market check",
+              result["risk_level"] == "unknown" and result.get("unknown_kind") == "infrastructure"
+              and result.get("next_action") == "retry" and result.get("retry_after_seconds") == 60
+              and recorded(points, "http", "unknown", "infrastructure|liquidity:failed"))
+        result, points = await assess((gt,), simulator=(429, {}))
+        check("F26 two failed services have no token-side finding",
+              result["risk_level"] == "unknown" and result["risk_score"] == 24
+              and result.get("unknown_kind") == "infrastructure"
+              and result.get("next_action") == "retry" and result.get("retry_after_seconds") == 60
+              and recorded(points, "http", "unknown", "infrastructure|liquidity:failed|sellability:honeypot.is 429"))
+
+    asyncio.run(run())
+
+
+def test_usage_disclosures_reach_each_public_reader():
+    """A usage label does not describe provider traffic, cache contents or browser storage."""
+    import json
+    from html import unescape
+
+    worker = entry.Default()
+    summary = ("New usage records exclude token and pool addresses. VetAgent may send these "
+               "identifiers to data providers and cache them temporarily with the results.")
+    policy = "https://vetagent.dev/privacy"
+
+    def text(markup):
+        return " ".join(unescape(re.sub(r"<[^>]+>", "", markup)).split())
+
+    def section(page, heading):
+        return page.partition("<h2>" + heading + "</h2>")[2].split("<h2>", 1)[0].split("<footer>", 1)[0]
+
+    def get(path):
+        response = asyncio.run(worker.fetch(_usage_request(path=path)))
+        check("F27 " + path + " serves the document", response.status == 200 and response.body)
+        return response.body
+
+    def qualified(label, body):
+        check("F27 " + label + " avoids blanket logging and deletion claims", not re.search(
+            r"discarded with the response|then discarded|aggregate counts only|never an ip|"
+            r"records no (addresses|identities)|no tracking|holds none|expires after 70|"
+            r"out of urls and logs|not logged|no auth, no state|stores no addresses|"
+            r"nothing that identifies a person|most of the traffic is crawlers", " ".join(body.lower().split())))
+
+    privacy = get("/privacy")
+    qualified("privacy", text(privacy))
+    usage = text(section(privacy, "What we collect"))
+    check("F27 exclusions concern new usage records and fixed categories",
+          "New usage records exclude token and pool addresses, raw IP addresses and raw client strings." in usage
+          and "fixed categories for the method, tool, outcome and error status" in usage
+          and "For some MCP risk assessment errors, we also record the type of error." in usage)
+    check("F27 optional client and verdict details have bounded scope",
+          "When available, we include a country code from Cloudflare" in usage
+          and "request headers, the client's declaration or the page the request came from" in usage
+          and "For unknown or high verdicts, we may record which checks lacked evidence." in usage
+          and "For high verdicts, we may also record the main risk signal." in usage)
+    cache = text(section(privacy, "Temporary storage for repeat lookups"))
+    check("F27 shared cache keys and replies can contain addresses",
+          "may send token or pool identifiers to the providers listed below" in cache
+          and "anyone requesting the same data can reuse the result" in cache
+          and "Both the cache key and the saved reply can contain addresses." in cache)
+    check("F27 reuse limits do not promise deletion", all(term in cache for term in (
+          "normally reuse data for up to one minute", "If a refresh fails, we may use a reply up to 15 minutes old.",
+          "reuse contract code for up to 24 hours", "These limits govern reuse. Actual storage time can vary.")))
+    urls = text(section(privacy, "Addresses in URLs"))
+    check("F27 GET history and POST body guidance preserve the provider caveat", all(term in urls for term in (
+          "GET /assess/<address>", "GET /liquidity/<address>",
+          "Optional pool identifiers", "may save URLs in history or logs",
+          "send them in the body of POST /mcp or, for risk checks, POST /assess.",
+          "Provider lookups and caching still apply.")))
+    hosting = text(section(privacy, "Hosting and rate limits"))
+    check("F27 host processing and counter lifetime are separate from usage records",
+          all(term in hosting for term in ("IP address, the time and the URL", "logs are separate from our usage records",
+              "hash of the connecting IP address", "ask the cache to keep each counter for 70 seconds",
+              "actual deletion time can vary", "HTTP 429, retry after a minute")))
+    saved = text(section(privacy, "Saved liquidity observations in your browser"))
+    check("F27 local observations and comparison context stay distinct from assessment inputs",
+          all(term in saved for term in ("eight compact observations", "local storage", "Only observations for the current token",
+              "Clear saved observations", "does not store or log this history", "does not save its token input")))
+    providers = text(section(privacy, "What reaches third parties"))
+    check("F27 third parties still receive identifiers for specific checks",
+          "chain and pool identifier to DexScreener" in providers
+          and "pool-specific simulation also sends the selected pool address" in providers
+          and "eth_getCode" in providers and "eth_call" in providers)
+    contact = section(privacy, "Contact")
+    check("F27 privacy retains direct and public contact links",
+          'href="mailto:' in contact and 'href="https://github.com/jakegu1/vetagent"' in contact)
+
+    landing = get("/")
+    visible = landing.partition("<body>")[2].split("<footer>", 1)[0]
+    qualified("homepage", text(visible))
+    question = "What happens to the addresses I look up?"
+    answer = (summary + " A GET lookup puts the address in the URL. "
+              "Recheck liquidity also saves observations in your browser.")
+    faq = section(visible, "Questions people actually ask")
+    paragraph = faq.partition("<h3>" + question + "</h3>")[2].split("</p>", 1)[0]
+    check("F27 visible FAQ distinguishes lookups and saved observations",
+          text(paragraph) == answer + " Privacy →" and 'href="/privacy"' in paragraph)
+    scripts = re.findall(r'<script type="application/ld\+json">(.*?)</script>', landing, re.S)
+    questions = [q for page in map(json.loads, scripts) if page.get("@type") == "FAQPage"
+                 for q in page["mainEntity"]]
+    qualified("structured FAQ", " ".join(q["acceptedAnswer"]["text"] for q in questions))
+    check("F27 structured FAQ matches the visible answer once",
+          [q["acceptedAnswer"]["text"] for q in questions if q["name"] == question]
+          == [answer] and text(paragraph) == answer + " Privacy →")
+    feedback = section(visible, "Using it? Tell me what you are building.")
+    check("F27 feedback limits the inference from usage counts and keeps both links",
+          "Usage counts alone cannot tell me whether a call came from a directory crawler or a working integration."
+          in text(feedback) and 'href="mailto:' in feedback and 'href="https://github.com/jakegu1/vetagent/issues"' in feedback)
+
+    api = get("/api")
+    qualified("API", text(api))
+    example = api.partition("<h3>Plain HTTP</h3>")[2].split("</pre>", 1)[0]
+    check("F27 POST example discusses only the request URL",
+          "POST keeps the address in the request body and out of the request URL" in example
+          and "curl -X POST https://vetagent.dev/assess" in example)
+    limits = section(api, "Limits")
+    check("F27 API limits include storage guidance and both references",
+          summary in text(limits) and "HTTP 429 with Retry-After" in text(limits)
+          and 'href="/privacy"' in limits and 'href="/method"' in limits)
+    for path in ("/llms.txt", "/llms-full.txt"):
+        body = get(path)
+        qualified(path, body)
+        note = body.partition("## Privacy\n")[2].split("\n## ", 1)[0]
+        check("F27 " + path + " places the GET warning in Privacy",
+              " ".join(note.split()) == summary + " GET lookups include the address in the URL. See " + policy)
+
+    with io.open(os.path.join(ROOT, "llms-install.md"), encoding="utf-8") as file:
+        install = " ".join(file.read().split())
+    qualified("install", install)
+    check("F27 installation explains access limits and the privacy link",
+          "## Access and privacy No API key or account is required. Rate limits apply. "
+          + summary + " See <" + policy + ">" in install and "Email us if you want advance notice" in install)
+    check("F27 installation still requires client verification and cautions against trading on unknown",
+          "https://vetagent.dev/mcp" in install and "tools appear" in install
+          and "must never be used to justify a trade" in install)
+
+    version = mcp_server.MODERN_PROTOCOL
+    for method in ("initialize", "server/discover"):
+        params, headers = {}, {}
+        if method == "server/discover":
+            params["_meta"] = {mcp_server.PROTOCOL_META: version, mcp_server.CAPABILITIES_META: {}}
+            headers = {"mcp-protocol-version": version, "mcp-method": method}
+        request = _usage_request(_usage_message(method, params), headers=headers)
+        response = asyncio.run(worker.fetch(request))
+        guidance = json.loads(response.body).get("result", {}).get("instructions", "")
+        qualified(method, guidance)
+        check("F27 " + method + " discloses provider use and caching",
+              response.status == 200 and guidance.endswith("Free, no signup. " + summary + " See " + policy))
+        check("F27 " + method + " retains the decision rule and feedback path",
+              guidance.startswith("Call assess_token_risk before an agent buys, holds, or recommends a token.")
+              and "risk_level 'unknown' means a critical check could not run" in guidance
+              and "must not be used to justify a trade" in guidance and "github.com/jakegu1/vetagent/issues" in guidance)
 
 
 def main():

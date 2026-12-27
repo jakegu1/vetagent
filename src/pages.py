@@ -212,7 +212,7 @@ block. Exact raw values are decimal strings. A missing or unverified address has
 own reason. The addresses reveal neither ownership nor lock or burn status.</p>
 
 <h3>Plain HTTP</h3>
-<pre><code># the address in the body, which keeps it out of URLs and logs along the way
+<pre><code># POST keeps the address in the request body and out of the request URL
 curl -X POST https://vetagent.dev/assess \\
   -H 'content-type: application/json' \\
   -d '{"address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "chain_hint": "base"}'
@@ -294,8 +294,10 @@ depth and names it.</p>
 
 <h2>Limits</h2>
 <p>About 60 tool calls a minute per caller, then HTTP 429 with <code>Retry-After</code>. At most 10
-messages in one JSON-RPC batch. The token address you look up is not logged. How accurate it is,
-including the numbers that make it look worst, is on <a href="/method">the method page</a>.</p>
+messages in one JSON-RPC batch. New usage records exclude token and pool addresses. VetAgent may send these
+identifiers to data providers and cache them temporarily with the results. See <a href="/privacy">Privacy</a>.
+How accurate it is, including the numbers that make it look worst, is on
+<a href="/method">the method page</a>.</p>
 """
 
 _API_JSONLD = """{"@context":"https://schema.org","@type":"TechArticle",
