@@ -3783,6 +3783,175 @@ def test_f21_batch_attribution_and_sink_failure():
                 check("F21 unavailable sink preserves all replies " + sink, delivered == replies)
 
 
+def test_f25_assessment_scope_on_both_transports():
+    """The only listing is on Ethereum. A misplaced instruction must never reach it."""
+    import json
+    from unittest.mock import patch
+    import test_risk as fixtures
+
+    token, pool = "0x" + "ef" * 20, "0x" + "ab" * 20
+    mint, venue = "Q" + "aB" * 21, "R" + "bC" * 21
+    pair = dict(fixtures._t030_pair(reserves=False), pairAddress=pool)
+    bare = dict(address=token)
+    hinted = dict(bare, chain_hint="eth")
+    strict = dict(hinted, require_requested_network=True)
+    reference = dict(strict, reference_pool_id=pool)
+    solana = dict(reference, address=mint, chain_hint="solana", reference_pool_id=venue)
+    misplaced = ("Put all assessment inputs in params.arguments. Use chain_hint for the network "
+                 "and require_requested_network=true to require it.")
+    reads, points = [], []
+    worker = entry.Default()
+    worker.env = types.SimpleNamespace(CALL_LIMITER=_Limiter(1000),
+                                       ANALYTICS=types.SimpleNamespace(writeDataPoint=points.append))
+
+    async def fetch(url, *args, **options):
+        reads.append("provider")
+        if "/latest/dex/tokens/" in url:
+            return {"pairs": [pair]}
+        if "honeypot.is" in url:
+            return fixtures._t092_report(pool)
+        return [] if "/token-pairs/" in url else {"pairs": [], "data": []}
+
+    async def send(args, modern, params=None, outer=None):
+        request = _f21_request(args, modern)
+        body = await request.json()
+        body["params"]["_meta"].update(progressToken=7, extension={"pair_id": "opaque"})
+        body["params"].update(params or {})
+        body.update(outer or {})
+        reads.clear()
+        points.clear()
+        owner.reset_mock()
+        reply = await worker.fetch(request)
+        wire = json.loads(reply.body)
+        result = wire.get("result", {})
+        ordinary = wire == {"jsonrpc": "2.0", "id": 7, "result": result}
+        return reply.status, result if ordinary else {}
+
+    def recorded(row):
+        blobs, doubles = row
+        return points == [{"blobs": blobs, "doubles": doubles, "indexes": blobs[:1]}]
+
+    async def refuse(label, args, modern, code, **fields):
+        status, result = await send(args, modern, **fields)
+        text = result.get("content", [{}])[0].get("text", "")
+        expected = {"isError": True, "content": [{"type": "text", "text": text}]}
+        if modern:
+            expected.update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": {
+                "name": "vetagent", "version": mcp_server.SERVER_VERSION, "title": "VetAgent"}})
+        check("F25 " + label + (" modern" if modern else " classic"),
+              status == 200 and result == expected and recorded(_risk_failure(code))
+              and not reads and not owner.called and bool(text) and (code != 114 or text == misplaced)
+              and not any(s in text for s in ("0x", mint, venue, "opaque", str(code))))
+
+    async def exercise(modern):
+        for i, extra in enumerate(({}, {"chain_hint": ""}, {"chain_hint": None}, {"chain_hint": " \t"},
+                                   {"require_requested_network": True},
+                                   {"chain_hint": "", "require_requested_network": True},
+                                   {"chain_hint": None, "require_requested_network": True})):
+            await refuse("spelling lone %d" % i, dict(bare, chain="bnb", **extra), modern, 114)
+        await refuse("spelling unknown", dict(bare, chain="opaque"), modern, 114)
+        for i, args in enumerate((dict(hinted, chain="bsc"), dict(hinted, chain=None), dict(hinted, chain=" "),
+                                  dict(hinted, chain="eth", chain_hint=1),
+                                  dict(bare, chain="opaque", chain_hint="opaque"))):
+            await refuse("spelling invalid %d" % i, args, modern, 105)
+        await refuse("control reference first", dict(reference, chain="eth", chain_hint=" "), modern, 108)
+
+        for where in ("params", "outer"):
+            cases = [
+                (bare, {"address": pool}), ({}, bare), (hinted, {"address": token + " "}),
+                (bare, {"chain": "bsc"}), (bare, {"chain_hint": "eth"}), (hinted, {"chain": "bsc"}),
+                (strict, {"chain_hint": "bsc"}), (hinted, {"chain_hint": []}),
+                (dict(bare, chain_hint="opaque"), {"chain_hint": "opaque"}),
+                (hinted, {"require_requested_network": True}), (strict, {"require_requested_network": False}),
+                (strict, {"reference_pool_id": pool}), (strict, {"reference_pool_id": None}),
+                (reference, {"reference_pool_id": pool[:-1]}), (reference, {"reference_pool_id": token}),
+                (solana, {"address": mint.swapcase()}), (solana, {"reference_pool_id": venue.swapcase()}),
+            ]
+            for i, (args, fields) in enumerate(cases):
+                await refuse("subject %s %d" % (where, i), args, modern, 114, **{where: fields})
+            for i, (args, value) in enumerate(((bare, 0), (strict, 1), (strict, "true"))):
+                await refuse("subject %s bool %d" % (where, i), args, modern, 106,
+                             **{where: {"require_requested_network": value}})
+            for key in ("market_ref", "pair_id", "market-ref[pool_id]"):
+                await refuse("selector " + where + " " + key, strict, modern, 107, **{where: {key: "opaque"}})
+
+        await refuse("subject mixed", strict, modern, 114, params={"chain": "eth"}, outer={"chain": "bsc"})
+        await refuse("subject legacy strict", dict(strict, chain_hint=" ", chain="eth"), modern, 114,
+                     outer={"require_requested_network": False})
+        for size in (20, 32):
+            ref = "0x" + "ab" * size
+            args = dict(reference, chain="mainnet", reference_pool_id=ref, extension={"chain": "opaque"})
+            repeat = dict(address=token.upper(), chain_hint=" ERC20 ", chain="ethereum",
+                          require_requested_network=True, reference_pool_id=ref.upper())
+            status, result = await send(args, modern, dict(repeat, progressToken=7), repeat)
+            answer = result.get("structuredContent", {})
+            check("F25 control corrected reference %d %s" % (size, modern),
+                  status == 200 and reads and answer.get("risk_level") == "low"
+                  and answer.get("evidence", {}).get("reference_pool", {}).get("pool_id") == ref
+                  and recorded(_usage_row("tools/call", "assess_token_risk", "low")))
+
+        status, result = await send(dict(bare, chain_hint="bnb"), modern,
+                                    {"require_requested_network": False, "tag": {"market_ref": None}},
+                                    {"chain": "bsc", "_meta": {"chain": "eth"}})
+        answer = result.get("structuredContent", {})
+        check("F25 control soft fallback %s" % modern,
+              status == 200 and reads and answer.get("risk_level") == "low"
+              and answer.get("network_selection", {}).get("status") == "different"
+              and answer.get("evidence", {}).get("chain_searched") == "ethereum"
+              and recorded(_usage_row("tools/call", "assess_token_risk", "low")))
+        for i, args in enumerate((dict(strict, chain_hint="bnb"), dict(strict, chain_hint=" \t", chain="bnb"))):
+            status, result = await send(args, modern)
+            check("F25 control strict %d %s" % (i, modern),
+                  status == 200 and reads and result.get("isError") is True and "structuredContent" not in result
+                  and "assessment_scope_unconfirmed" in str(result) and recorded(_risk_failure(109)))
+        with patch.object(risk, "assess", side_effect=ValueError(misplaced)):
+            await refuse("control text alone cannot assign a reason", bare, modern, 110)
+        with patch.object(risk, "assess", return_value={"risk_level": "medium"}):
+            status, result = await send(solana, modern, solana, solana)
+            check("F25 control equal Solana strings %s" % modern, status == 200
+                  and result.get("structuredContent") == {"risk_level": "medium"}
+                  and recorded(_usage_row("tools/call", "assess_token_risk", "medium")))
+
+    js = types.SimpleNamespace(Object=types.SimpleNamespace(fromEntries=dict))
+    ffi = types.SimpleNamespace(to_js=lambda obj, dict_converter: dict_converter(obj))
+    with (patch.dict(sys.modules, {"js": js, "pyodide.ffi": ffi}), patch.dict(risk._ONCHAIN),
+          patch.object(risk, "_fetch_json", fetch), patch.object(risk, "_owner_powers", return_value=None) as owner):
+        for mode in (False, True):
+            asyncio.run(exercise(mode))
+
+
+def test_f25_reason_provenance_and_batch_recovery():
+    import json
+    from unittest.mock import patch
+
+    args = {"address": "0x" + "ef" * 20, "chain_hint": "eth"}
+    tool = "assess_token_risk"
+    for code, expected in ((114, 114), (115, 199), (114.0, 199), (None, 199)):
+        async def dispatch(req_id, params, **kwargs):
+            reply = {"jsonrpc": "2.0", "id": req_id, "reason": 114, "result": {"isError": True, "failure": 114}}
+            return reply if code is None else mcp_server._CallFailure(reply, code)
+
+        with patch.object(mcp_server, "_call_tool", dispatch):
+            rows, _ = _usage_capture([_f21_request(args, mode) for mode in (False, True)])
+            check("F25 bound private reason %r" % code, rows == [_risk_failure(expected)] * 2)
+
+    batch = [_usage_message("tools/call", {"name": tool, "arguments": args}) | {"id": i} for i in range(5)]
+    batch[0]["chain"] = "bsc"
+    del batch[1]["id"]
+    batch[1]["address"] = "opaque"
+    batch[2]["params"]["name"] = "find_new_hot_pools"
+    batch[2]["params"]["chain"] = "bsc"
+    batch[3]["params"]["require_requested_network"] = True
+    rows, replies = _usage_capture([_usage_request(batch)])
+    wire = json.loads(replies[0][2])
+    check("F25 batch isolates notifications, discovery and corrected calls",
+          rows == [_risk_failure(114), _usage_row("tools/call"),
+                   _usage_row("tools/call", "find_new_hot_pools", "partial"),
+                   _risk_failure(114), _usage_row("tools/call", tool, "medium")]
+          and replies[0][0] == 200 and [item["id"] for item in wire] == [0, 2, 3, 4]
+          and [item["result"].get("isError", False) for item in wire] == [True, False, True, False])
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
