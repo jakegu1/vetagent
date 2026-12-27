@@ -1290,9 +1290,14 @@ class Default(WorkerEntrypoint):
             method = message.get("method")
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
-            tool = params.get("name") if method == "tools/call" else ""
-            if "id" not in message and isinstance(result, dict) and result.get("error"):
-                tool = ""  # A rate-limited notification did not invoke the tool.
+            # Rate limiting can precede the legacy dispatcher's id check.
+            # Match it for attribution only, including explicit null and zero.
+            req_id = message.get("id")
+            valid_id = "id" in message and (
+                req_id is None or isinstance(req_id, str)
+                or (isinstance(req_id, (int, float)) and not isinstance(req_id, bool))
+            )
+            tool = params.get("name") if method == "tools/call" and valid_id else ""
             self._record_call(request, method, tool, None, result,
                               initialize=params if method == "initialize" else None)
         except Exception:  # noqa: BLE001
