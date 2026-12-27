@@ -1048,9 +1048,12 @@ class Default(WorkerEntrypoint):
         if limited_tool:
             state = await _limit_state(self.env, request)
             if state == "limited":
-                # Recorded as a failed call to the tool it was, so the gate sees it and a
-                # refusal never counts as a verdict.
-                self._record_http_error(request, limited_tool)
+                # Only POST routes the bare assessment path to a tool. Keep
+                # the denial visible even when admission would return 404.
+                if path == "/assess" and request.method != "POST":
+                    _record_usage(self.env, request, _HTTP_ROUTE, "", "", None, True)
+                else:
+                    self._record_http_error(request, limited_tool)
                 return _json_response(
                     {"error": "rate_limited",
                      "detail": "Too many calls; retry after %d seconds."
