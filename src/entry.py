@@ -913,8 +913,9 @@ def _modern_marker(message):
     """Never route an explicitly modern request through the permissive legacy batch path."""
     if not isinstance(message, dict):
         return False
-    if message.get("method") == "server/discover":
-        return True
+    # A bare method name also occurs in classic traffic. Without a routing
+    # header or reserved metadata, preserve its classic method error and
+    # per-message accounting, including other calls in the same batch.
     # A misplaced envelope is still modern. Validation will reject it.
     for container in (message, message.get("params")):
         meta = container.get("_meta") if isinstance(container, dict) else None
