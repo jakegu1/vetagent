@@ -597,11 +597,8 @@ def _why_unknown(answer):
     return "|".join([kind] + _gap_tags(answer))[:160]
 
 
-_DRIVER_CATEGORIES = frozenset({
-    "concentration", "contract", "coverage", "cross_chain", "drained", "freshness",
-    "honeypot", "impersonation", "lifecycle", "liquidity", "no_liquidity",
-    "price_disagreement", "price_movement", "rugcheck", "sell_tax", "sellability", "upstream_risk",
-})
+# Both fallback-weight signals are public engine categories too.
+_DRIVER_CATEGORIES = frozenset(risk._CATEGORY_WEIGHT).union({"drained", "price_disagreement"})
 
 
 def _why_high(answer):
