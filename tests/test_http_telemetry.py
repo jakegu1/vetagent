@@ -2473,6 +2473,293 @@ def test_batch_browser_routes_and_discovery_attribution():
           and [usage.is_self(client) for client in clients] == [True, True, False], str(clients))
 
 
+def _usage_request(body=None, *, path=None, headers=None, country="US"):
+    """Synthetic requests with explicit headers, independent of the older UA fixture."""
+    class Request(FakeRequest):
+        async def json(self):
+            return body
+
+    if headers is None:
+        headers = {"user-agent": "curl/8.0"}
+    req = Request("https://offline.invalid" + (path or "/mcp"), method="GET" if path else "POST",
+                  headers={"accept": "application/json", **headers})
+    req.cf = FakeCf(country)
+    return req
+
+
+def _usage_capture(requests, *, outcome=None, sink="write", limited=False):
+    """Observe both sides of _record. Fake the database binding, never the router."""
+    from unittest.mock import patch
+
+    before, points, responses = [], [], []
+    record = entry._record
+
+    def observe(env, blobs, doubles):
+        before.append((list(blobs), list(doubles)))
+        record(env, blobs, doubles)
+
+    def write(point):
+        points.append(point)
+        if sink == "refuse":
+            raise RuntimeError("offline refusal")
+
+    async def pools(*args, **kwargs):
+        if args[0] == "bad-input":
+            raise ValueError("synthetic error")
+        return {"status": "partial", "count": 0, "pools": []} if outcome is None else outcome
+
+    async def assess(*args, **kwargs):
+        return {"risk_level": "medium"} if outcome is None else outcome
+
+    async def liquidity(*args, **kwargs):
+        return {"status": "ok"} if outcome is None else outcome
+
+    worker = entry.Default()
+    worker.env = types.SimpleNamespace(ANALYTICS=None if sink == "absent" else
+                                       types.SimpleNamespace(writeDataPoint=write))
+    if limited:
+        worker.env.CALL_LIMITER = _Limiter(allow=0)
+
+    async def visit():
+        for req in requests:  # Same task, even across a handshake and the next request.
+            response = await worker.fetch(req)
+            responses.append((response.status, response.headers, response.body))
+
+    js = types.SimpleNamespace(Object=types.SimpleNamespace(fromEntries=dict))
+    ffi = types.SimpleNamespace(to_js=lambda obj, dict_converter: dict_converter(obj))
+    with (patch.dict(sys.modules, {"js": js, "pyodide.ffi": ffi}), patch.dict(risk._ONCHAIN),
+          patch.object(entry, "_record", observe), patch.object(risk, "new_pools", pools),
+          patch.object(risk, "assess", assess), patch.object(risk, "liquidity", liquidity)):
+        asyncio.run(visit())
+    expected = [{"blobs": b, "doubles": d, "indexes": b[:1]} for b, d in before]
+    check("F2 single submission per event with matching sampling index",
+          points == ([] if sink == "absent" else expected))
+    return before, responses
+
+
+def _usage_message(method, params=None):
+    return {"jsonrpc": "2.0", "id": 7, "method": method, "params": {} if params is None else params}
+
+
+def _usage_row(method, tool="", verdict="", client="curl", *, country="US", why="", error=False):
+    return ([method, tool, verdict, client, country, why], [1.0, float(error)])
+
+
+def test_usage_writer_bounds_methods_tools_and_index():
+    call, risk_tool = "tools/call", "assess_token_risk"
+    discovery = "find_new_hot_pools"
+    params = {"name": risk_tool, "arguments": {"address": "synthetic"}}
+    msg = _usage_message
+    rows = [
+        (msg("initialize"), _usage_row("initialize")),
+        (msg("ping", params), _usage_row("ping")),
+        (msg("server/discover"), _usage_row("server/discover", error=True)),
+        (msg("tools/list", params), _usage_row("tools/list")),
+        ({"jsonrpc": "2.0", "method": "notifications/initialized"}, _usage_row("notifications/initialized")),
+        ({"jsonrpc": "2.0", "method": call, "params": params}, _usage_row(call)),
+        (msg(call, params), _usage_row(call, risk_tool, "medium")),
+        (msg(call, {"name": discovery}), _usage_row(call, discovery, "partial")),
+        (msg(call, {"name": "get_token_liquidity"}), _usage_row(call, "get_token_liquidity", "ok")),
+        (msg(call, {"name": risk_tool, "arguments": ["opaque"]}), _usage_row(call, risk_tool, error=True)),
+    ]
+    for method in ("http", "ping?opaque", call + " " * 32 + "opaque", "notifications/opaque",
+                   "tools/CALL", ["ping"], {"method": call}, 5, ""):
+        rows.append((msg(method, params), _usage_row("?", error=True)))
+    for bad in ({}, ["opaque"], 5, {"name": []}, {"name": {"name": risk_tool}},
+                {"name": risk_tool + " " * 32 + "opaque"}, {"name": "unknown-tool"}):
+        rows.append((msg(call, bad), _usage_row(call, error=True)))
+    for size in (1, entry.MAX_BATCH):
+        requests = []
+        for i in range(0, len(rows), size):
+            items = [m for m, _ in rows[i:i + size]]
+            requests.append(_usage_request(items[0] if size == 1 else items))
+        captured, _ = _usage_capture(requests)
+        check("F2 one row per recognized or rejected message size %d" % size, len(captured) == len(rows))
+        for i, (_, expected) in enumerate(rows):
+            check("F2 method and tool projection size %d case %d" % (size, i),
+                  i < len(captured) and captured[i] == expected)
+    # An internal recording helper cannot turn an arbitrary method or name into a real call.
+    from unittest.mock import patch
+    with patch.object(entry, "_record") as record:
+        worker = entry.Default()
+        req = _usage_request()
+        worker._record_call(req, "http", risk_tool, "medium", {})
+        worker._record_call(req, "ping", risk_tool, "medium", {})
+        worker._record_call(req, call, ["opaque"], "medium", {})
+        worker._record_call(req, call, risk_tool, "opaque", {})
+        check("F2 internal MCP helper cannot inject HTTP methods, tools or free text",
+              [(x.args[1], x.args[2]) for x in record.call_args_list] ==
+              [_usage_row("?"), _usage_row("ping"), _usage_row(call), _usage_row(call, risk_tool)])
+        record.reset_mock()
+        worker._record_http(req, "opaque", {"risk_level": "medium"})
+        worker._record_http_error(req, ["opaque"])
+        check("F2 internal HTTP helper cannot invent tools or outcomes",
+              [(x.args[1], x.args[2]) for x in record.call_args_list] ==
+              [_usage_row("http"), _usage_row("http", error=True)])
+
+
+def test_usage_writer_keeps_known_clients_and_reader_domains():
+    from importlib.util import module_from_spec, spec_from_file_location
+    from unittest.mock import patch
+
+    spec = spec_from_file_location("usage_writer_reader", os.path.join(ROOT, "bench", "usage.py"))
+    usage = module_from_spec(spec)
+    spec.loader.exec_module(usage)
+    ordinary = {"claude-code", "curl", "python-requests", "unknown", "node", "undici", "mozilla",
+                "python-httpx", "python-httpx2", "go-http-client", "bun"}
+    check("F2 ordinary client labels match historical ambiguity rules", ordinary == usage.AMBIGUOUS_CLIENTS)
+    actor = "apify-vetagent"
+    smoke, manual, demo = "vetagent-ci-smoke", "vetagent-manual-probe", "vetagent-landing-demo"
+    own = {smoke, manual, demo, "vetagent-check-page", "vetagent-bench", "vetagent-contract-test",
+           "vetagent-apify-demo", "vetagent-apify-local", "vetagent-apify-owner"}
+    known = sorted(own | ordinary | {actor})
+    opaque = "opaque-" + "q" * 32
+    unknown = ("integrator-fixture", "curl-opaque", "curl/1.0", actor + "?opaque", actor + " " * 32 + "x",
+               "outside-" + smoke, ["curl"], {"name": "curl"}, opaque + "a", opaque + "b")
+    other_self = ["vetagent-" + opaque, smoke + "?opaque", smoke + "/1.0", "growth-os-" + opaque,
+                  "growth-os-other"]
+    headers = [{"x-mcp-client": value, "user-agent": "Mozilla/5.0"}
+               for value in [*known, *unknown, *other_self]]
+    discovery = "find_new_hot_pools"
+    for method in ("http", "tools/call"):
+        body = _usage_message("tools/call", {"name": discovery})
+        captured, _ = _usage_capture([_usage_request(body, path="/new-pools" if method == "http" else None,
+                                                   headers=h) for h in headers])
+        check("F2 tool counts survive attribution filtering", len(captured) == len(headers))
+        expected = known + [""] * len(unknown)
+        for i, name in enumerate(expected):
+            check("F2 exact label or empty on real tool case %d" % i,
+                  i < len(captured) and captured[i] == _usage_row(method, discovery, "partial", name))
+        buckets = [b[3] for b, _ in captured[len(expected):]]
+        check("F2 distinct fixed self buckets protect arbitrary suffixes and exact CI exclusion",
+              len(buckets) == 5 and buckets[0] == buckets[1] == buckets[2] != buckets[3] == buckets[4]
+              and all(isinstance(c, str) and c.startswith("vetagent-") and c not in own and "opaque" not in c
+                      for c in buckets))
+        labels = [b[3] for b, _ in captured]
+        if not all(isinstance(c, str) for c in labels):
+            check("F2 reader requires scalar labels", False)
+            continue
+        check("F2 self classification matches both historical and operational predicates",
+              [usage.is_self(c) for c in labels] == [c.startswith(("vetagent-", "growth-os-")) for c in labels]
+              == [c in own for c in expected] + [True] * 5
+              and [c for c in labels if c in usage.PRODUCTION_EXCLUDED_CLIENTS] == [smoke])
+        groups = [dict(storage_schema="legacy-v1", client=b[3], tool=b[1], n=2, days=2) for b, _ in captured]
+        with patch.object(usage, "query", return_value={"data": groups}):
+            tools = usage.tool_callers(None, None, "INTERVAL '14' DAY")
+        check("F2 reader excludes unnamed and self calls without pooling new callers",
+              tools is not None and {c: (v["ambiguous"], v["n"]) for c, v in tools}
+              == {c: (c in ordinary, 2) for c in ordinary | {actor}})
+
+
+def test_usage_writer_precedence_and_handshake_isolation():
+    actor, manual = "apify-vetagent", "vetagent-manual-probe"
+    own = "https://vetagent.dev"
+    demo = "vetagent-landing-demo"
+    ua = {"user-agent": "curl/8.0"}
+    cases = [
+        ({}, ""),
+        ({"user-agent": ""}, ""),
+        ({"user-agent": "unknown"}, "unknown"),
+        ({"user-agent": "somebodys-bot/1.0"}, ""),
+        ({"user-agent": "curl/8.14.1 (opaque)"}, "curl"),
+        ({"user-agent": "Mozilla/5.0 (opaque) Browser/1.0"}, "mozilla"),
+        ({"user-agent": "python-requests/2.3"}, "python-requests"),
+        ({"user-agent": "curl/opaque"}, ""),
+        ({"user-agent": "curl/8.1?opaque"}, ""),
+        ({"user-agent": "curl-opaque/8.1"}, ""),
+        ({"user-agent": manual + "/1.0"}, manual),
+        ({"x-mcp-client": "integrator-fixture", **ua}, ""),
+        ({"x-mcp-client": actor, **ua}, actor),
+        ({"x-mcp-client": "integrator-fixture", "origin": own, **ua}, demo),
+        ({"x-mcp-client": actor, "referer": own + "/?opaque", **ua}, demo),
+        ({"x-mcp-client": manual, "origin": own, **ua}, manual),
+        ({"origin": own + ".invalid", **ua}, "curl"),
+        ({"referer": own + ":443@elsewhere.invalid/page", **ua}, "curl"),
+        ({"referer": own + "?opaque", **ua}, demo),
+        ({"origin": "https://www.vetagent.dev", **ua}, demo),
+        ({"referer": "https://vetagent.fixture.workers.dev/path", **ua}, demo),
+    ]
+    for path, verdict in (("/new-pools", "partial"), ("/new-pools?chain=bad-input", "")):
+        captured, replies = _usage_capture([_usage_request(path=path, headers=h) for h, _ in cases])
+        check("F2 HTTP preserves status and event counts", len(captured) == len(cases)
+              and [r[0] for r in replies] == [200 if verdict else 400] * len(cases))
+        for i, (_, client) in enumerate(cases):
+            check("F2 HTTP attribution error %d case %d" % (not verdict, i), i < len(captured) and
+                  captured[i] == _usage_row("http", "find_new_hot_pools", verdict, client, error=not verdict))
+
+    for bad_ua in (["curl"], {"name": actor}):
+        try:
+            captured, replies = _usage_capture([_usage_request(path="/new-pools", headers={"user-agent": bad_ua})])
+        except AttributeError:
+            captured, replies = [], []
+        check("F2 non-string agent cannot interrupt HTTP or become a label",
+              captured == [_usage_row("http", "find_new_hot_pools", "partial", "")]
+              and [r[0] for r in replies] == [200])
+
+    def init(name):
+        return _usage_message("initialize", {"clientInfo": {"name": name, "version": "opaque"}})
+    ping = _usage_message("ping")
+    requests = [_usage_request([init(actor), ping, init("opaque"), ping], headers=ua),
+                _usage_request(init(actor), headers={"x-mcp-client": manual, **ua}),
+                _usage_request(init(actor + " " * 32 + "suffix"), headers=ua),
+                _usage_request(init({"name": actor}), headers=ua),
+                _usage_request(init(["curl"]), headers=ua),
+                _usage_request(init("python-requests"), headers=ua),
+                _usage_request(ping, headers=ua), _usage_request(path="/new-pools", headers=ua)]
+    captured, _ = _usage_capture(requests)
+    check("F2 initialize uses exact original name without version and only on that message",
+          [(b[0], b[3]) for b, _ in captured] == [
+              ("initialize", actor), ("ping", "curl"), ("initialize", ""), ("ping", "curl"),
+              ("initialize", manual), ("initialize", ""), ("initialize", ""), ("initialize", ""),
+              ("initialize", "python-requests"), ("ping", "curl"), ("http", "curl")])
+    malformed = [_usage_message("initialize", {"clientInfo": bad}) for bad in (["curl"], 1, {"name": 3})]
+    captured, _ = _usage_capture([_usage_request(malformed, headers=ua)])
+    check("F2 malformed declarations never fall through to an unrelated product",
+          captured == [_usage_row("initialize", client="")] * len(malformed))
+
+
+def test_usage_writer_preserves_verdict_and_failure_semantics():
+    assess, liquidity, discovery = "assess_token_risk", "get_token_liquidity", "find_new_hot_pools"
+    for path, tool, field, valid in (
+        ("/assess/synthetic", assess, "risk_level", ["low", "medium", "high", "unknown"]),
+        ("/liquidity/synthetic", liquidity, "status", ["ok", "unpriced", "unavailable", "not_found", "drained"]),
+        ("/new-pools", discovery, "status", ["ok", "partial"]),
+    ):
+        call = _usage_message("tools/call", {"name": tool, "arguments": {"address": "synthetic"}})
+        for i, value in enumerate([*valid, "opaque", ["opaque"], {"label": "opaque"}, "ok?opaque"]):
+            captured, replies = _usage_capture([_usage_request(path=path), _usage_request(call)],
+                                              outcome={field: value})
+            verdict = value if value in valid else ""
+            why = {"high": "driver=none", "unknown": "unstated"}.get(verdict, "")
+            check("F2 finite outcomes on HTTP and MCP %s case %d" % (tool, i),
+                  captured == [_usage_row(m, tool, verdict, why=why) for m in ("http", "tools/call")]
+                  and [r[0] for r in replies] == [200, 200])
+    call = _usage_message("tools/call", {"name": discovery})
+    captured, _ = _usage_capture([_usage_request(path="/assess/synthetic")],
+                                 outcome={"risk_level": "high", "driver": {"category": "opaque"}})
+    check("F2 a word-shaped free-text driver is still outside the engine vocabulary",
+          captured == [_usage_row("http", assess, "high", why="driver=other")])
+    headers = {"x-mcp-client": "integrator-fixture", "user-agent": "curl/8.0", "cf-ipcountry": "US"}
+    invalid = ["US?opaque", "ABCD", ["US"], 22, "1a", None]
+    captured, _ = _usage_capture([_usage_request(call, headers=headers, country=x) for x in invalid])
+    check("F2 invalid transport country is unknown and never read from headers",
+          captured == [_usage_row("tools/call", discovery, "partial", "", country="??")] * len(invalid))
+    requests = [_usage_request(path="/new-pools", headers=headers),
+                _usage_request([call, _usage_message("opaque")], headers=headers),
+                _usage_request(path="/new-pools?chain=bad-input", headers=headers)]
+    rows, good = _usage_capture(requests)
+    for sink in ("refuse", "absent"):
+        alt, replies = _usage_capture(requests, sink=sink)
+        check("F2 unavailable sink leaves responses and sizes unchanged", good == replies and rows == alt
+              and len(rows) == 4 and [r[0] for r in replies] == [200, 200, 400])
+    limited = {**headers, "cf-connecting-ip": "synthetic"}
+    rows, replies = _usage_capture([_usage_request(call, headers=limited),
+                                   _usage_request([call], headers=limited),
+                                   _usage_request(path="/new-pools", headers=limited)], limited=True)
+    check("F2 rejected routes keep error flags and bounded client fields",
+          rows == [_usage_row(m, discovery, "", "", error=True) for m in ("tools/call", "tools/call", "http")]
+          and [r[0] for r in replies] == [429, 200, 429])
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
