@@ -6,7 +6,7 @@ Regenerate with `python bench/scorecard.py --write`. See the [technical decision
 
 | Source | Measure | Evidence |
 |---|---|---|
-| Offline | selected test suites | Passed · test_risk.py 1892 passed, 0 failed All passed · test_mcp.py 7497 passed, 0 failed All passed · test_http_telemetry.py 2041 passed, 0 failed All passed |
+| Offline | selected test suites | Passed · test_risk.py 1892 passed, 0 failed All passed · test_mcp.py 7665 passed, 0 failed All passed · test_http_telemetry.py 2041 passed, 0 failed All passed |
 | Benchmark | false positive rate (healthy rated high) | 1.9% of 162 |
 | Benchmark | false-block rate (liquid healthy rated medium or high) | 13.0% (20 of 154) |
 | Benchmark | unknown rate (benchmark, cached upstreams) | 20.7% of 576 |
