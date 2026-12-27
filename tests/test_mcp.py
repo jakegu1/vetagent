@@ -295,6 +295,92 @@ def test_invalid_input_is_tool_error():
           r3.get("error", {}).get("code") == mcp_server.INVALID_PARAMS, str(r3))
 
 
+def test_tools_call_rejects_explicit_non_object_arguments():
+    # A falsy value used to select the default discovery, including both listing reads.
+    cases = (("null", None), ("false", False), ("true", True), ("zero", 0), ("decimal zero", 0.0),
+             ("number", 1), ("empty string", ""), ("blank", " "), ("text", "marker"),
+             ("empty array", []), ("array", ["marker"]))
+    for name in ("assess_token_risk", "get_token_liquidity", "find_new_hot_pools"):
+        for label, value in cases:
+            with (patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch,
+                  patch.object(risk, "assess", wraps=risk.assess) as assess,
+                  patch.object(risk, "liquidity", wraps=risk.liquidity) as liquidity,
+                  patch.object(risk, "new_pools", wraps=risk.new_pools) as pools):
+                reply = call({"jsonrpc": "2.0", "id": 0, "method": "tools/call",
+                              "params": {"name": name, "arguments": value}})
+            tag = "F19 %s %s" % (name, label)
+            check(tag + " rejected without echo",
+                  reply == {"jsonrpc": "2.0", "id": 0,
+                            "error": {"code": -32602, "message": "arguments must be an object"}}
+                  and type(reply["id"]) is int)
+            check(tag + " no work", not any(mock.called for mock in (fetch, assess, liquidity, pools)))
+
+
+def test_tools_call_keeps_object_defaults_and_tool_validation():
+    request = {"jsonrpc": "2.0", "id": 0, "method": "tools/call"}
+    for label, fields in (("omitted", {}), ("empty", {"arguments": {}})):
+        with patch.object(risk, "new_pools", return_value={"count": 0}) as pools:
+            reply = call(dict(request, params={"name": "find_new_hot_pools", **fields}))
+            check("F19 " + label + " uses discovery defaults",
+                  reply.get("result", {}).get("structuredContent") == {"count": 0}
+                  and pools.await_count == 1 and pools.await_args == (("solana", 10), {}))
+        for name in ("assess_token_risk", "get_token_liquidity"):
+            with patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch:
+                reply = call(dict(request, params={"name": name, **fields}))
+            result = reply.get("result", {})
+            check("F19 %s %s missing address remains a tool error" % (name, label),
+                  "error" not in reply and set(result) == {"isError", "content"}
+                  and result["isError"] is True and len(result["content"]) == 1
+                  and result["content"][0]["type"] == "text"
+                  and "Invalid token address" in result["content"][0]["text"] and not fetch.called)
+
+    address = "0x" + "ab" * 20
+    for name, target, args, expected in (
+            ("assess_token_risk", "assess", {"address": address, "chain_hint": "base", "verbose": True},
+             ((address, "base", True), {})),
+            ("get_token_liquidity", "liquidity", {"address": address, "chain_hint": "base"},
+             ((address, "base"), {})),
+            ("find_new_hot_pools", "new_pools", {"chain": "base", "limit": 3, "listing": "trending"},
+             (("base", 3, "trending"), {}))):
+        with (patch.object(risk, target, return_value={"status": "ok"}) as tool,
+              patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch):
+            reply = call(dict(request, params={"name": name, "arguments": dict(args, client_tag="example")}))
+        check("F19 %s keeps explicit options and tolerates unrelated fields" % name,
+              tool.await_count == 1 and tool.await_args == expected and not fetch.called
+              and reply.get("result", {}).get("structuredContent", {}).get("status") == "ok")
+
+
+def test_tools_call_argument_errors_stay_local_to_the_message():
+    import test_http_telemetry as runtime
+
+    name = "find_new_hot_pools"
+    invalid = {"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": name, "arguments": []}}
+    valid = dict(invalid, id=1, params={"name": name, "arguments": {"limit": 2}})
+    notification = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": name}}
+    with (patch.object(runtime.entry, "_record"), patch.dict(risk._ONCHAIN),
+          patch.object(risk, "new_pools", return_value={"count": 0}) as pools):
+        check("F19 notification stays silent and idle", call(notification) is None and not pools.called)
+        worker = runtime.entry.Default()
+        response = asyncio.run(worker.fetch(runtime._usage_request([invalid, notification, valid])))
+        replies = json.loads(response.body)
+        check("F19 valid batch sibling still runs once",
+              response.status == 200 and len(replies) == 2
+              and replies[0].get("id") == 0 and replies[0].get("error", {}).get("code") == -32602
+              and replies[1].get("id") == 1 and replies[1].get("result", {}).get("structuredContent") == {"count": 0}
+              and pools.await_count == 1 and pools.await_args == (("solana", 2), {}))
+
+        version = mcp_server.MODERN_PROTOCOL
+        meta = {mcp_server.PROTOCOL_META: version, mcp_server.CAPABILITIES_META: {}}
+        modern = dict(invalid, params=dict(invalid["params"], _meta=meta))
+        headers = {"mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name}
+        with patch.object(mcp_server, "handle_modern_request") as dispatch:
+            response = asyncio.run(worker.fetch(runtime._usage_request(modern, headers=headers)))
+        check("F19 modern rejection still precedes dispatch",
+              response.status == 400 and not dispatch.called
+              and json.loads(response.body).get("error") ==
+              {"code": -32602, "message": "Expected a tool arguments object"})
+
+
 def test_verbose_flag_changes_payload_size():
     print("\n[MCP] verbose flag")
     stub_upstream()
