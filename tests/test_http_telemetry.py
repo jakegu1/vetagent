@@ -2545,6 +2545,10 @@ def _usage_row(method, tool="", verdict="", client="curl", *, country="US", why=
     return ([method, tool, verdict, client, country, why], [1.0, float(error)])
 
 
+def _risk_failure(code):
+    return (["tools/call", "assess_token_risk", "", "curl", "US", ""], [1.0, 1.0, float(code)])
+
+
 def test_usage_writer_bounds_methods_tools_and_index():
     call, risk_tool = "tools/call", "assess_token_risk"
     discovery = "find_new_hot_pools"
@@ -2560,7 +2564,7 @@ def test_usage_writer_bounds_methods_tools_and_index():
         (msg(call, params), _usage_row(call, risk_tool, "medium")),
         (msg(call, {"name": discovery}), _usage_row(call, discovery, "partial")),
         (msg(call, {"name": "get_token_liquidity"}), _usage_row(call, "get_token_liquidity", "ok")),
-        (msg(call, {"name": risk_tool, "arguments": ["opaque"]}), _usage_row(call, risk_tool, error=True)),
+        (msg(call, {"name": risk_tool, "arguments": ["opaque"]}), _risk_failure(101)),
     ]
     for method in ("http", "ping?opaque", call + " " * 32 + "opaque", "notifications/opaque",
                    "tools/CALL", ["ping"], {"method": call}, 5, ""):
@@ -2792,6 +2796,8 @@ def test_denied_legacy_tool_attribution_uses_the_request_id():
                 expected.append(_usage_row("tools/call", tool if valid else "",
                                            outcome if valid and not limited else "", actor,
                                            error=limited or (not valid and value is not missing)))
+                if limited and valid and tool == "assess_token_risk":
+                    expected[-1][1].append(112.0)
                 if limited:
                     bodies.append({"jsonrpc": "2.0", "id": None if value is missing else value,
                                    "error": {"code": -32000, "message": "Rate limit exceeded: retry after "
@@ -3065,7 +3071,8 @@ def test_t169_stateless_http_requests():
                   response.status == 200 and result.get("resultType") == "complete" and result.get("isError") is True
                   and "structuredContent" not in result and marker not in response.body and
                   counts() == (before[0] + 1, before[1] + 1, *before[2:]) and
-                  rows[-1] == (["tools/call", name, "", "", "??", ""], [1.0, 1.0]))
+                  rows[-1] == (["tools/call", name, "", "", "??", ""],
+                               [1.0, 1.0, 106.0] if name == tool else [1.0, 1.0]))
 
         assess.side_effect = risk.AssessmentScopeError("base", None, "unconfirmed")
         response, data = await post(*packet(arguments={"address": ADDRESS, "chain_hint": "base",
@@ -3074,7 +3081,7 @@ def test_t169_stateless_http_requests():
         check("T169 strict refusal remains a complete tool error", response.status == 200 and
               result.get("isError") is True and result.get("resultType") == "complete" and
               result.get("_meta") == {prefix + "serverInfo": identity} and "structuredContent" not in result and
-              "assessment_scope_unconfirmed" in result["content"][0]["text"] and rows[-1][1] == [1.0, 1.0])
+              "assessment_scope_unconfirmed" in result["content"][0]["text"] and rows[-1][1] == [1.0, 1.0, 109.0])
         assess.side_effect = None
 
         body, headers = packet()
@@ -3143,7 +3150,7 @@ def test_t169_stateless_http_requests():
         check("T169 modern rate refusal reuses the original throttle", response.status == 429 and
               response.headers.get("retry-after") == str(entry.RATE_LIMIT_PERIOD_SECONDS) and
               response.headers.get("mcp-protocol-version") == version and data["error"]["code"] == -32000 and
-              counts() == (before[0] + 1, before[1] + 1, *before[2:]) and rows[-1][1] == [1.0, 1.0])
+              counts() == (before[0] + 1, before[1] + 1, *before[2:]) and rows[-1][1] == [1.0, 1.0, 112.0])
         limiter.allow += 10
         response, data = await post(legacy_call, {})
         check("T169 legacy call after modern traffic has no inherited metadata", response.status == 200 and
@@ -3562,8 +3569,12 @@ def test_f4_modern_tool_error_content_is_bounded():
                       reply == {"jsonrpc": "2.0", "id": 0, "result": {
                           "resultType": "complete", "isError": True, "_meta": {prefix + "serverInfo": identity},
                           "content": [{"type": "text", "text": text}]}} and isinstance(text, str) and bool(text.strip()))
+                doubles = [1.0, 1.0]
+                if tool == risk_tool:
+                    doubles.append({"address": 104.0, "require_requested_network": 106.0, "scope": 109.0,
+                                    "validation": 110.0, "lookalike": 110.0, "runtime": 111.0}[field])
                 check("F4E single bounded tool event " + label, debits == 1 and
-                      rows == [(["tools/call", tool, "", "curl", "??", ""], [1.0, 1.0])])
+                      rows == [(["tools/call", tool, "", "curl", "??", ""], doubles)])
                 check("F4E no caller text " + label, variant not in repr((reply, response.headers, rows)).lower())
                 check("F4E stable explanation " + label, text == messages.setdefault((tool, field), text))
                 check("F4E typed scope only " + label,
@@ -3583,7 +3594,7 @@ def test_f4_modern_tool_error_content_is_bounded():
             response, reply, rows, debits = await post(risk_tool, {"address": ADDRESS}, allow=0)
             check("F4E denied call stays a rate error", response.status == 429 and
                   reply.get("error", {}).get("code") == -32000 and "result" not in reply and
-                  len(rows) == debits == 1 and rows[0][1] == [1.0, 1.0] and not assess.await_count)
+                  len(rows) == debits == 1 and rows[0][1] == [1.0, 1.0, 112.0] and not assess.await_count)
             for modern in (False, True):
                 response, reply, rows, debits = await post(risk_tool, {"address": ADDRESS}, modern=modern)
                 result = reply.get("result", {})
@@ -3605,6 +3616,171 @@ def test_f4_modern_tool_error_content_is_bounded():
                   not fetch.called and not resolve.called and not connect.called)
 
     asyncio.run(offline())
+
+
+def _f21_request(args, modern=False):
+    method, tool = "tools/call", "assess_token_risk"
+    meta = {"failure": 112, "reason": "opaque-marker"}
+    headers = {"user-agent": "curl/8.0", "cf-connecting-ip": "fixture"}
+    if modern:
+        meta.update({mcp_server.PROTOCOL_META: mcp_server.MODERN_PROTOCOL, mcp_server.CAPABILITIES_META: {}})
+        headers.update({"mcp-protocol-version": mcp_server.MODERN_PROTOCOL, "mcp-method": method, "mcp-name": tool})
+    params = {"name": tool, "_meta": meta}
+    if args is not Ellipsis:
+        params["arguments"] = args
+    return _usage_request(_usage_message(method, params), headers=headers)
+
+
+def test_f21_recorded_assessment_failures():
+    """Check the validator actually reached, before any provider work, across both transports."""
+    import json
+    from unittest.mock import patch
+
+    address = "0x" + "1" * 40
+    marker = "opaque-marker"
+    generic = "Invalid tool arguments. Check the tool's input schema."
+    bad_address = "Invalid address. Use an EVM or Solana token address."
+    bad_string = "address must be a token address string."
+    bad_flag = "require_requested_network must be a boolean."
+    bad_hint = "chain_hint must be a network name string."
+    bad_network = "require_requested_network needs an explicit supported chain_hint."
+    missing_hint = "reference_pool_id requires an explicit supported chain_hint."
+    pool = {"address": address, "reference_pool_id": None, "chain_hint": "base"}
+    selector = ("Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
+                "require_requested_network=true to compare venues, or get_token_liquidity "
+                "to look up a specific market.")
+    invalid = "Invalid token address: %r (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)"
+    cases = [
+        (Ellipsis, 102, invalid % "", bad_address),
+        ({}, 102, invalid % "", bad_address),
+        ({"address": " \t "}, 102, invalid % "", bad_address),
+        ({"address": None, "require_requested_network": 1}, 103, bad_string, bad_string),
+        ({"address": []}, 103, bad_string, bad_string),
+        ({"address": marker}, 104, invalid % marker, bad_address),
+        ({"address": "?" + marker}, 104, invalid % "", bad_address),
+        ({"chain_hint": 1}, 105, bad_hint, bad_hint),
+        ({"chain_hint": "base", "chain": "eth"}, 105, "Conflicting assessment network values.", generic),
+        ({"require_requested_network": True, "chain_hint": marker}, 105, bad_network, bad_network),
+        ({"require_requested_network": 1, "chain_hint": []}, 106, bad_flag, bad_flag),
+        ({"market_ref.pool_id": marker, "address": None}, 107, selector, generic),
+        ({"reference_pool_id": marker, "chain_hint": [], "pool": None}, 108, missing_hint, missing_hint),
+        (pool, 108, "reference_pool_id requires require_requested_network=true.", generic),
+        ({**pool, "require_requested_network": True}, 108,
+         "reference_pool_id must be a complete pool ID on the requested network.", generic),
+    ]
+    scope = risk.AssessmentScopeError("base", None, marker)
+    injected = [
+        (scope, 109, "assessment_scope_unconfirmed: " + str(scope),
+         "assessment_scope_unconfirmed: The requested network could not be confirmed."),
+        (ValueError(bad_flag), 110, bad_flag, bad_flag),
+        (ValueError(invalid % marker), 110, invalid % marker, bad_address),
+        (ValueError(marker), 110, marker, generic),
+        (RuntimeError(bad_flag), 111, "Tool execution failed: " + bad_flag, "Tool execution failed."),
+    ]
+    worker, limiter, points = entry.Default(), _Limiter(1000), []
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter, ANALYTICS=types.SimpleNamespace(writeDataPoint=points.append))
+    js = types.SimpleNamespace(Object=types.SimpleNamespace(fromEntries=dict))
+    ffi = types.SimpleNamespace(to_js=lambda obj, dict_converter: dict_converter(obj))
+
+    async def pair(index, args, code, classic, modern):
+        before = len(limiter.keys)
+        points.clear()
+        replies = [await worker.fetch(_f21_request(args, mode)) for mode in (False, True)]
+        label = "F21 case %d" % index
+        blobs, doubles = _risk_failure(code)
+        point = {"blobs": blobs, "doubles": doubles, "indexes": ["tools/call"]}
+        check(label + " complete rows", points == [point, point] and
+              all(type(p["doubles"][2]) is float for p in points))
+        check(label + " attribution and debit", len(limiter.keys) == before + 2
+              and marker not in repr(points) and address not in repr(points))
+        for mode, (reply, text) in enumerate(zip(replies, (classic, modern))):
+            result = {"isError": True, "content": [{"type": "text", "text": text}]}
+            if mode:
+                result.update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": {
+                    "name": "vetagent", "version": mcp_server.SERVER_VERSION, "title": "VetAgent"}})
+            expected = {"jsonrpc": "2.0", "id": 7, "result": result}
+            check(label + " response bytes %d" % mode, reply.status == 200 and reply.body == json.dumps(expected)
+                  and reply.headers.get("x-vetagent-ratelimit") == "ok")
+
+    async def exercise():
+        for index, case in enumerate(cases):
+            await pair(index, *case)
+        for index, (exception, *expected) in enumerate(injected, len(cases)):
+            with patch.object(risk, "assess", side_effect=exception) as run:
+                await pair(index, {"address": address, "chain_hint": "base", "require_requested_network": True},
+                           *expected)
+                check("F21 injected failure reached", run.await_count == 2)
+
+        # Hold two finished replies across a scheduling boundary before either is recorded.
+        original, timeline = mcp_server._call_tool, []
+
+        async def overlap(*args, **kwargs):
+            reply = await original(*args, **kwargs)
+            timeline.append("ready")
+            await asyncio.sleep(0)
+            timeline.append("return")
+            return reply
+
+        points.clear()
+        with patch.object(mcp_server, "_call_tool", overlap):
+            await asyncio.gather(worker.fetch(_f21_request({"address": None})), worker.fetch(_f21_request({}, True)))
+        check("F21 overlapping response provenance", timeline == ["ready", "ready", "return", "return"] and
+              points == [{"blobs": b, "doubles": d, "indexes": b[:1]} for b, d in
+                         (_risk_failure(103), _risk_failure(102))])
+
+    with (patch.dict(sys.modules, {"js": js, "pyodide.ffi": ffi}), patch.dict(risk._ONCHAIN),
+          patch.object(risk, "_fetch_json", side_effect=AssertionError) as upstream):
+        asyncio.run(exercise())
+        check("F21 never reaches a provider", not upstream.called)
+
+
+def test_f21_batch_attribution_and_sink_failure():
+    import json
+    from unittest.mock import patch
+
+    method, tool = "tools/call", "assess_token_risk"
+    headers = {"user-agent": "curl/8.0", "cf-connecting-ip": "fixture"}
+    dispatch = mcp_server._call_tool
+
+    async def injected(req_id, params, **kwargs):
+        if req_id == 2:
+            raise RuntimeError("opaque-marker")
+        if req_id == 3:
+            return {"jsonrpc": "2.0", "id": 3, "failure": 109, "code": 103,
+                    "result": {"isError": True, "reason": 112, "structuredContent": {"failure": 106}}}
+        if req_id == 4:
+            # A matching RPC code in a plain mapping does not establish a limiter refusal.
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "opaque-marker"}}
+        return await dispatch(req_id, params, **kwargs)
+
+    batch = [_call(i=i, address="synthetic") for i in range(1, 11)]
+    batch[0]["params"]["arguments"] = None
+    del batch[4]["id"]
+    batch[5]["id"] = False
+    batch[6]["params"] = {"name": "get_token_liquidity", "arguments": {"market_ref": []}}
+    batch[7]["params"]["arguments"] = {"address": None}
+    expected = [
+        _risk_failure(101), _risk_failure(113), _risk_failure(199), _risk_failure(199),
+        _usage_row(method), _usage_row(method, error=True), _usage_row(method, "get_token_liquidity", error=True),
+        _risk_failure(103), _usage_row(method, tool, "unknown", why="unstated"), _risk_failure(112)]
+    requests = [_usage_request(batch[1], headers=headers), _usage_request(batch, headers=headers),
+                _f21_request([], True), _usage_request(path="/assess/synthetic", headers=headers)]
+    with patch.object(mcp_server, "_call_tool", injected):
+        for sink in ("write", "refuse", "absent"):
+            limiter = _Limiter(allow=10)
+            with patch.object(entry, "_EDGE_COUNTER", limiter):
+                rows, replies = _usage_capture(requests, outcome={"risk_level": "unknown"}, sink=sink)
+            check("F21 mixed batch rows " + sink, rows == expected + [_usage_row("http", tool, error=True)])
+            codes = [json.loads(replies[i][2]).get("error", {}).get("code") for i in (0, 2)]
+            wire = json.loads(replies[1][2])
+            check("F21 unrecorded single failures and batch delivery " + sink,
+                  [r[0] for r in replies] == [200, 200, 400, 429] and codes == [-32603, -32602]
+                  and len(limiter.keys) == 12 and [item["id"] for item in wire] == [1, 2, 3, 4, None, 7, 8, 9, 10]
+                  and wire[1]["error"] == {"code": -32603, "message": "Internal error"})
+            if sink == "write":
+                delivered = replies
+            else:
+                check("F21 unavailable sink preserves all replies " + sink, delivered == replies)
 
 
 def main():
