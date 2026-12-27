@@ -1145,7 +1145,7 @@ def _modern_input_error(error):
 
 async def _call_tool(req_id, params, *, modern=False):
     name = params.get("name")
-    args = params.get("arguments") or {}
+    args = params.get("arguments", {})
     if not isinstance(args, dict):
         return _error(req_id, INVALID_PARAMS, "arguments must be an object")
 
