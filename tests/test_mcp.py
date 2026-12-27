@@ -579,7 +579,7 @@ def test_t028_real_http_and_mcp_preserve_status_errors_and_prospective_telemetry
     usage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(usage)
     for label, new, trending, expected in cases:
-        for client in ("vetagent-manual-probe", "integrator-fixture"):
+        for client in ("vetagent-manual-probe", "apify-vetagent"):
             for interface in ("http", "mcp"):
                 with _t028_runtime(new, trending) as (runtime, recorded, seen):
                     body = {"jsonrpc": "2.0", "id": 28, "method": "tools/call",
