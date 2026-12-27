@@ -1031,6 +1031,29 @@ def _modern_rejection(body, headers):
     return None
 
 
+def _check_assessment_fields(address, hints, require_network, alternate, *, from_query):
+    """The other carrier may repeat the active subject, never change or complete it."""
+    for key, value in alternate:
+        if key == "address":
+            if isinstance(address, str) and isinstance(value, str) and (
+                    value == address or (risk._EVM_RE.fullmatch(address) and value.isascii()
+                                         and value.lower() == address.lower())):
+                continue
+        elif key == "require_requested_network":
+            required = _query_boolean(value, key) if from_query else value
+            if type(required) is bool and required is require_network:
+                continue
+        elif key in ("chain", "chain_hint"):
+            network = risk._canonical_chain(value) if isinstance(value, str) else ""
+            if network in risk._KNOWN_CHAINS and any(
+                    isinstance(hint, str) and risk._canonical_chain(hint) == network for hint in hints):
+                continue
+        else:
+            continue
+        raise ValueError("Use one address and network. Send chain_hint and require_requested_network "
+                         "in the POST /assess JSON body or the address path's query.")
+
+
 async def _read_json(request):
     """Parse a JSON request body, returning None rather than raising."""
     try:
@@ -1219,7 +1242,8 @@ class Default(WorkerEntrypoint):
             # otherwise.
             if path == "/assess" and request.method == "POST":
                 tool = "assess_token_risk"
-                if mcp_server._assessment_reference(dict(parse_qsl(parsed.query, keep_blank_values=True))):
+                query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                if mcp_server._assessment_reference(dict(query_pairs)):
                     raise ValueError("Put reference_pool_id in the POST /assess JSON body with chain_hint "
                                      "and require_requested_network=true.")
                 body = await _read_json(request)
@@ -1228,16 +1252,19 @@ class Default(WorkerEntrypoint):
                     return _json_response({"error": "POST /assess needs "
                                                     "{\"address\": \"0x...\"}"},
                                           status=400)
+                options = mcp_server._assessment_reference(body)
+                hints = (body.get("chain_hint"), body.get("chain"))
+                require_network = body.get("require_requested_network", False)
+                _check_assessment_fields(body["address"], hints, require_network, query_pairs, from_query=True)
                 return _json_response(self._record_http(
                     request, "assess_token_risk", await mcp_server._assess_request(
-                        body["address"], (body.get("chain_hint"), body.get("chain")),
-                        _truthy(body.get("verbose")), body.get("require_requested_network", False),
-                        **mcp_server._assessment_reference(body))))
+                        body["address"], hints, _truthy(body.get("verbose")), require_network, **options)))
 
             if path.startswith("/assess/"):
                 tool = "assess_token_risk"
-                # This path uses URL arguments. Do not let a POST body silently
-                # impose a pool requirement that the address path cannot honor.
+                # The URL governs even on a legacy POST to this path.
+                address = path[len("/assess/"):]
+                body = None
                 if request.method == "POST":
                     body = await _read_json(request)
                     if isinstance(body, dict) and mcp_server._assessment_reference(body):
@@ -1249,9 +1276,13 @@ class Default(WorkerEntrypoint):
                 require_network = False if strict is None else _query_boolean(strict, "require_requested_network")
                 _query_option(query_pairs, "reference_pool_id")  # Reject duplicates before making a dict.
                 options = mcp_server._assessment_reference(dict(query_pairs))
+                addresses = ((k, v) for k, v in query_pairs if k == "address")
+                _check_assessment_fields(address, hints, require_network, addresses, from_query=True)
+                if isinstance(body, dict):
+                    _check_assessment_fields(address, hints, require_network, body.items(), from_query=False)
                 return _json_response(self._record_http(
                     request, "assess_token_risk", await mcp_server._assess_request(
-                        path[len("/assess/"):], hints, _truthy(query.get("verbose")), require_network, **options)))
+                        address, hints, _truthy(query.get("verbose")), require_network, **options)))
 
             if path.startswith("/liquidity/"):
                 tool = "get_token_liquidity"
