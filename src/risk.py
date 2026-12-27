@@ -5222,7 +5222,8 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     stale_empty = reads.get("stale_empty", ())
     del reads  # Release discarded listings before the remaining requests.
     observed_chain = ((scope[0].get("chainId") or "").lower() if scope else "")
-    ambiguous_market = bool(selection and any((p.get("chainId") or "").lower() != observed_chain for p in scope))
+    mixed_scope = any((p.get("chainId") or "").lower() != observed_chain for p in scope)
+    ambiguous_market = bool(selection and mixed_scope)
     if ambiguous_market:
         observed_chain = ""
     incompatible = selection.get("lookup") == "incompatible_address"
@@ -5342,9 +5343,9 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
                                          chain_hint=chain_hint)
 
     if _looks_evm(address):
-        # The pool we settled on, then a hint we recognise -- the same order the simulator
-        # uses below. The scan used to take the hint first, so "ethereum" on a Base-only
-        # token read Ethereum bytecode beside a Base simulation.
+        # Keep the owner scan on its existing scope. An unpriced listing alone
+        # must not start a new bytecode request. The scan used to take the hint
+        # first and read Ethereum bytecode beside a Base simulation.
         scoped_observation = observed_chain if selection else ""
         observed = scoped_observation or _chain_of(evidence)
         unscoped = not observed and (incompatible or ambiguous_market)
@@ -5386,12 +5387,15 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         # no-trace escalation. A typo should not buy a token an alibi.
         claimed = _canonical_chain(chain_hint)
         claimed_is_known = claimed in _KNOWN_CHAINS
-        hp_chain = observed or (claimed if claimed_is_known and not unscoped else "")
+        # A single observed network still scopes the sell check without a price.
+        # Mixed unranked listings cannot choose a network by row order.
+        hp_chain = observed or ("" if mixed_scope else observed_chain)
+        if not hp_chain and claimed_is_known and not unscoped:
+            hp_chain = claimed
         hp_url = "https://api.honeypot.is/v2/IsHoneypot?address=%s" % address
         if hp_chain in _SIMULATOR_CHAIN_IDS:
             hp_url += "&chainID=%d" % _SIMULATOR_CHAIN_IDS[hp_chain]
-        # Skip an identified coverage gap. With no priced pool, an explicit
-        # request can still scope the checks to an observed market.
+        # Skip an identified coverage gap even when no pool could be priced.
         skip_simulator = unscoped or (evidence.get("chain_searched") == hp_chain
                           and hp_chain in ("arbitrum", "polygon", "optimism", "avalanche"))
         hp = None if skip_simulator else await _fetch_json(hp_url, mark_missing=True)
