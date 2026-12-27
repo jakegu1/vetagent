@@ -109,7 +109,8 @@ def route_mcp(envelope, http_status=200, *, retry_attempted=False, expected_chai
             or type(envelope) is not dict or "error" in envelope):
         return _decision("abstain", "invalid_envelope")
     result = envelope.get("result")
-    if type(result) is not dict or ("isError" in result and result["isError"] is not False):
+    if (type(result) is not dict or ("isError" in result and result["isError"] is not False)
+            or ("resultType" in result and result["resultType"] != "complete")):
         return _decision("abstain", "invalid_envelope")
     payload = result.get("structuredContent")
     if type(payload) is not dict:

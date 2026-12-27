@@ -295,6 +295,92 @@ def test_invalid_input_is_tool_error():
           r3.get("error", {}).get("code") == mcp_server.INVALID_PARAMS, str(r3))
 
 
+def test_tools_call_rejects_explicit_non_object_arguments():
+    # A falsy value used to select the default discovery, including both listing reads.
+    cases = (("null", None), ("false", False), ("true", True), ("zero", 0), ("decimal zero", 0.0),
+             ("number", 1), ("empty string", ""), ("blank", " "), ("text", "marker"),
+             ("empty array", []), ("array", ["marker"]))
+    for name in ("assess_token_risk", "get_token_liquidity", "find_new_hot_pools"):
+        for label, value in cases:
+            with (patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch,
+                  patch.object(risk, "assess", wraps=risk.assess) as assess,
+                  patch.object(risk, "liquidity", wraps=risk.liquidity) as liquidity,
+                  patch.object(risk, "new_pools", wraps=risk.new_pools) as pools):
+                reply = call({"jsonrpc": "2.0", "id": 0, "method": "tools/call",
+                              "params": {"name": name, "arguments": value}})
+            tag = "F19 %s %s" % (name, label)
+            check(tag + " rejected without echo",
+                  reply == {"jsonrpc": "2.0", "id": 0,
+                            "error": {"code": -32602, "message": "arguments must be an object"}}
+                  and type(reply["id"]) is int)
+            check(tag + " no work", not any(mock.called for mock in (fetch, assess, liquidity, pools)))
+
+
+def test_tools_call_keeps_object_defaults_and_tool_validation():
+    request = {"jsonrpc": "2.0", "id": 0, "method": "tools/call"}
+    for label, fields in (("omitted", {}), ("empty", {"arguments": {}})):
+        with patch.object(risk, "new_pools", return_value={"count": 0}) as pools:
+            reply = call(dict(request, params={"name": "find_new_hot_pools", **fields}))
+            check("F19 " + label + " uses discovery defaults",
+                  reply.get("result", {}).get("structuredContent") == {"count": 0}
+                  and pools.await_count == 1 and pools.await_args == (("solana", 10), {}))
+        for name in ("assess_token_risk", "get_token_liquidity"):
+            with patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch:
+                reply = call(dict(request, params={"name": name, **fields}))
+            result = reply.get("result", {})
+            check("F19 %s %s missing address remains a tool error" % (name, label),
+                  "error" not in reply and set(result) == {"isError", "content"}
+                  and result["isError"] is True and len(result["content"]) == 1
+                  and result["content"][0]["type"] == "text"
+                  and "Invalid token address" in result["content"][0]["text"] and not fetch.called)
+
+    address = "0x" + "ab" * 20
+    for name, target, args, expected in (
+            ("assess_token_risk", "assess", {"address": address, "chain_hint": "base", "verbose": True},
+             ((address, "base", True), {})),
+            ("get_token_liquidity", "liquidity", {"address": address, "chain_hint": "base"},
+             ((address, "base"), {})),
+            ("find_new_hot_pools", "new_pools", {"chain": "base", "limit": 3, "listing": "trending"},
+             (("base", 3, "trending"), {}))):
+        with (patch.object(risk, target, return_value={"status": "ok"}) as tool,
+              patch.object(risk, "_fetch_json", return_value={"data": []}) as fetch):
+            reply = call(dict(request, params={"name": name, "arguments": dict(args, client_tag="example")}))
+        check("F19 %s keeps explicit options and tolerates unrelated fields" % name,
+              tool.await_count == 1 and tool.await_args == expected and not fetch.called
+              and reply.get("result", {}).get("structuredContent", {}).get("status") == "ok")
+
+
+def test_tools_call_argument_errors_stay_local_to_the_message():
+    import test_http_telemetry as runtime
+
+    name = "find_new_hot_pools"
+    invalid = {"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": name, "arguments": []}}
+    valid = dict(invalid, id=1, params={"name": name, "arguments": {"limit": 2}})
+    notification = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": name}}
+    with (patch.object(runtime.entry, "_record"), patch.dict(risk._ONCHAIN),
+          patch.object(risk, "new_pools", return_value={"count": 0}) as pools):
+        check("F19 notification stays silent and idle", call(notification) is None and not pools.called)
+        worker = runtime.entry.Default()
+        response = asyncio.run(worker.fetch(runtime._usage_request([invalid, notification, valid])))
+        replies = json.loads(response.body)
+        check("F19 valid batch sibling still runs once",
+              response.status == 200 and len(replies) == 2
+              and replies[0].get("id") == 0 and replies[0].get("error", {}).get("code") == -32602
+              and replies[1].get("id") == 1 and replies[1].get("result", {}).get("structuredContent") == {"count": 0}
+              and pools.await_count == 1 and pools.await_args == (("solana", 2), {}))
+
+        version = mcp_server.MODERN_PROTOCOL
+        meta = {mcp_server.PROTOCOL_META: version, mcp_server.CAPABILITIES_META: {}}
+        modern = dict(invalid, params=dict(invalid["params"], _meta=meta))
+        headers = {"mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name}
+        with patch.object(mcp_server, "handle_modern_request") as dispatch:
+            response = asyncio.run(worker.fetch(runtime._usage_request(modern, headers=headers)))
+        check("F19 modern rejection still precedes dispatch",
+              response.status == 400 and not dispatch.called
+              and json.loads(response.body).get("error") ==
+              {"code": -32602, "message": "Expected a tool arguments object"})
+
+
 def test_verbose_flag_changes_payload_size():
     print("\n[MCP] verbose flag")
     stub_upstream()
@@ -579,7 +665,7 @@ def test_t028_real_http_and_mcp_preserve_status_errors_and_prospective_telemetry
     usage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(usage)
     for label, new, trending, expected in cases:
-        for client in ("vetagent-manual-probe", "integrator-fixture"):
+        for client in ("vetagent-manual-probe", "apify-vetagent"):
             for interface in ("http", "mcp"):
                 with _t028_runtime(new, trending) as (runtime, recorded, seen):
                     body = {"jsonrpc": "2.0", "id": 28, "method": "tools/call",
@@ -1362,6 +1448,54 @@ def test_a2_policy_envelope_errors():
               and _a2_call(module.route_mcp, _a2_envelope(payload)) == invalid_verdict)
     check("T070 absent verdict is not low", _a2_call(module.route_http, {}) == invalid_verdict
           and _a2_call(module.route_mcp, _a2_envelope({})) == invalid_verdict)
+
+
+def test_a2_policy_requires_final_mcp_results():
+    """An incomplete envelope can carry plausible but unusable assessment data."""
+    module = _a2_module()
+    if module is None:
+        return
+    marker = "private-attachment"
+    target = "0x" + "a1" * 20
+    expected = {"expected_chain": "base", "expected_address": target}
+    invalid = _a2_expected("abstain", "invalid_envelope")
+    cases = [
+        ({"risk_level": "low"}, _a2_expected("continue_evaluation", "checks_ran_without_fatal_signal")),
+        ({"risk_level": "unknown", "unknown_kind": "infrastructure", "next_action": "retry",
+          "retry_after_seconds": 30}, _a2_expected("retry", "infrastructure_retry_advised", 30)),
+    ]
+    for answers, ordinary in cases:
+        payload = dict(answers, address=target, evidence={"chain_searched": "base"}, notes=marker)
+        label = answers["risk_level"]
+        check("F4 HTTP policy unchanged " + label,
+              _a2_call(module.route_http, payload, **expected) == ordinary)
+        for fields in ({}, {"resultType": "complete"}):
+            reply = _a2_envelope(payload)
+            reply["result"].update(fields)
+            check("F4 legacy or complete " + label, _a2_call(module.route_mcp, reply, **expected) == ordinary)
+            check("F4 no completion overrides status " + label,
+                  _a2_call(module.route_mcp, reply, 429, **expected) == invalid)
+            check("F4 no completion overrides top-level errors " + label,
+                  _a2_call(module.route_mcp, dict(reply, error={}), **expected) == invalid)
+            failed = dict(reply, result=dict(reply["result"], isError=True))
+            check("F4 no completion overrides tool errors " + label,
+                  _a2_call(module.route_mcp, failed, **expected) == invalid)
+            check("F4 no completion overrides target mismatch " + label,
+                  _a2_call(module.route_mcp, reply, expected_chain="ethereum") ==
+                  _a2_expected("abstain", "assessment_chain_mismatch"))
+        for index, value in enumerate(("input_required", None, False, 1, [], {}, "", "COMPLETE", "complete ", marker)):
+            reply = _a2_envelope(payload)
+            reply["result"]["resultType"] = value
+            original = copy.deepcopy(reply)
+            check("F4 rejects nonfinal " + label + " %d" % index,
+                  _a2_call(module.route_mcp, reply, **expected) == invalid and reply == original)
+        for value in ("complete", "input_required", None):
+            reply = _a2_envelope(payload)
+            reply["result"]["resultType"] = value
+            run = _a2_cli(json.dumps(reply).encode("utf-8"), ["--transport", "mcp"])
+            want = ordinary if value == "complete" else invalid
+            check("F4 CLI saved reply " + label, run.returncode == 0 and not run.stderr and
+                  run.stdout.decode("utf-8").splitlines() == [json.dumps(want, sort_keys=True)])
 
 
 def test_a2_policy_private_data_and_no_network():

@@ -17,6 +17,7 @@ Lifecycle:
 import contextvars
 import json
 import math
+from contextlib import contextmanager
 
 import risk  # reuse the pure-Python risk engine (risk.py)
 import liquidity_comparison
@@ -24,6 +25,11 @@ import liquidity_comparison
 SERVER_VERSION = "0.2.2"
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+# Only the handshake-era revisions above can be negotiated with initialize.
+MODERN_PROTOCOL = "2026-07-28"
+ALL_PROTOCOLS = (MODERN_PROTOCOL, *SUPPORTED_PROTOCOLS)
+PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
+CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 
 # Standard JSON-RPC error codes
 PARSE_ERROR = -32700
@@ -900,6 +906,20 @@ def _ok(req_id, result):
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
+class _CallFailure(dict):
+    """The private slot belongs to this reply only. JSON sees just the original mapping."""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reply, reason):
+        super().__init__(reply)
+        self.reason = reason
+
+
+def _tool_failure(name, reply, reason):
+    return _CallFailure(reply, reason) if name == "assess_token_risk" else reply
+
+
 # What the client called itself on initialize, for this request only. A contextvar
 # rather than a global: a Worker isolate serves many requests and a module-level
 # variable would leak one caller's identity into another's telemetry.
@@ -914,7 +934,68 @@ def declared_client():
         return ""
 
 
-async def handle_mcp_request(body):
+@contextmanager
+def request_context():
+    """A handshake declaration belongs only to the HTTP request that carried it."""
+    token = _LAST_CLIENT_INFO.set("")
+    try:
+        yield
+    finally:
+        _LAST_CLIENT_INFO.reset(token)
+
+
+def _server_profile(version):
+    server_info = {"name": "vetagent", "version": SERVER_VERSION}
+    if version in (PROTOCOL_VERSION, MODERN_PROTOCOL):
+        server_info["title"] = "VetAgent"
+    return {
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": server_info,
+        # The second sentence is a product decision, not a nicety.
+        #
+        # A decision gate asks whether anyone outside this project uses this server,
+        # and fourteen days of telemetry could not answer it. The traffic is 96%
+        # handshakes from directory crawlers; the one candidate that looks like real
+        # use arrives as "mozilla", which is a User-Agent prefix shared by every
+        # browser and every bot that spoofs one. No amount of log forensics resolves
+        # that, and the fields that would -- addresses, identities, tokens -- are ones
+        # this project has deliberately refused to record.
+        #
+        # So: ask. An operator who has wired this into something can say so in one
+        # line, and that is worth more than any inference from 42 requests. It costs
+        # a sentence and it is the only path here that produces a name attached to a
+        # human intention.
+        "instructions": (
+            "Call assess_token_risk before an agent buys, holds, or recommends a "
+            "token. risk_level 'unknown' means a critical check could not run — it is "
+            "not a low-risk result and must not be used to justify a trade.\n\n"
+            "Building on this? The maintainer would like to know it is being used, "
+            "and will tell you before anything changes under you: "
+            "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
+            "signup, no tracking — "
+            "this server records no addresses, no token queries and no identities, "
+            "which is also why it cannot tell who you are unless you say."
+        ),
+    }
+
+
+async def handle_modern_request(body):
+    """Dispatch a validated, stateless request without invoking initialize."""
+    profile = _server_profile(MODERN_PROTOCOL)
+    identity = profile.pop("serverInfo")
+    if body["method"] == "server/discover":
+        response = _ok(body["id"], {"supportedVersions": list(ALL_PROTOCOLS), **profile})
+    else:
+        response = await handle_mcp_request(body, modern=True)
+    if "result" in response:
+        response["result"].update(resultType="complete", _meta={"io.modelcontextprotocol/serverInfo": identity})
+        if body["method"] in ("server/discover", "tools/list"):
+            # Required on cacheable results. Expire immediately and never share.
+            response["result"].update(ttlMs=0, cacheScope="private")
+    return response
+
+
+async def handle_mcp_request(body, *, modern=False):
     """Handle a single MCP JSON-RPC message.
 
     Returns the full JSON-RPC response dict; None means this was a notification and
@@ -966,39 +1047,7 @@ async def handle_mcp_request(body):
                                              str(info.get("version") or "?")[:16]))
         asked = params.get("protocolVersion")
         version = asked if asked in SUPPORTED_PROTOCOLS else PROTOCOL_VERSION
-        server_info = {"name": "vetagent", "version": SERVER_VERSION}
-        if version == "2025-06-18":
-            server_info["title"] = "VetAgent"
-        return _ok(req_id, {
-            "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": server_info,
-            # The second sentence is a product decision, not a nicety.
-            #
-            # A decision gate asks whether anyone outside this project uses this server,
-            # and fourteen days of telemetry could not answer it. The traffic is 96%
-            # handshakes from directory crawlers; the one candidate that looks like real
-            # use arrives as "mozilla", which is a User-Agent prefix shared by every
-            # browser and every bot that spoofs one. No amount of log forensics resolves
-            # that, and the fields that would -- addresses, identities, tokens -- are ones
-            # this project has deliberately refused to record.
-            #
-            # So: ask. An operator who has wired this into something can say so in one
-            # line, and that is worth more than any inference from 42 requests. It costs
-            # a sentence and it is the only path here that produces a name attached to a
-            # human intention.
-            "instructions": (
-                "Call assess_token_risk before an agent buys, holds, or recommends a "
-                "token. risk_level 'unknown' means a critical check could not run — it is "
-                "not a low-risk result and must not be used to justify a trade.\n\n"
-                "Building on this? The maintainer would like to know it is being used, "
-                "and will tell you before anything changes under you: "
-                "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
-                "signup, no tracking — "
-                "this server records no addresses, no token queries and no identities, "
-                "which is also why it cannot tell who you are unless you say."
-            ),
-        })
+        return _ok(req_id, {"protocolVersion": version, **_server_profile(version)})
 
     if method == "ping":
         return _ok(req_id, {})
@@ -1007,7 +1056,7 @@ async def handle_mcp_request(body):
         return _ok(req_id, {"tools": TOOLS})
 
     if method == "tools/call":
-        return await _call_tool(req_id, params)
+        return await _call_tool(req_id, params, modern=modern)
 
     return _error(req_id, METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -1026,34 +1075,35 @@ def _assessment_reference(fields):
             "pool", "poolid", "poolref", "pooladdress", "poolurl", "pair", "pairid", "pairaddress",
             "targetpool", "targetpoolid", "requestedpool", "requestedpoolid", "referencepool", "referencepoolid",
         ):
-            raise ValueError("Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
-                             "require_requested_network=true to compare venues, or get_token_liquidity "
-                             "to look up a specific market.")
+            raise risk._AssessmentInputError(
+                107, "Assessment cannot select a pool. Use reference_pool_id with chain_hint and "
+                "require_requested_network=true to compare venues, or get_token_liquidity "
+                "to look up a specific market.")
     # Forward explicit null for validation. Omission preserves the original call.
     return {"reference_pool_id": fields["reference_pool_id"]} if "reference_pool_id" in fields else {}
 
 
 async def _assess_request(address, hints, verbose, require_requested_network=False, **options):
     if type(address) is not str:
-        raise ValueError("address must be a token address string.")
+        raise risk._AssessmentInputError(103, "address must be a token address string.")
     if type(require_requested_network) is not bool:
-        raise ValueError("require_requested_network must be a boolean.")
+        raise risk._AssessmentInputError(106, "require_requested_network must be a boolean.")
     chain_hint, requested = None, ""
     for hint in hints:
         if hint is None:
             continue
         if type(hint) is not str:
-            raise ValueError("chain_hint must be a network name string.")
+            raise risk._AssessmentInputError(105, "chain_hint must be a network name string.")
         canonical = risk._canonical_chain(hint)
         if not canonical:
             continue
         if requested and canonical != requested:
-            raise ValueError("Conflicting assessment network values.")
+            raise risk._AssessmentInputError(105, "Conflicting assessment network values.")
         if not requested:
             chain_hint, requested = hint, canonical
     if require_requested_network:
         if requested not in risk._KNOWN_CHAINS:
-            raise ValueError("require_requested_network needs an explicit supported chain_hint.")
+            raise risk._AssessmentInputError(105, "require_requested_network needs an explicit supported chain_hint.")
         return await risk.assess(address, chain_hint, verbose, require_requested_network=True, **options)
     return await risk.assess(address, chain_hint, verbose, **options)
 
@@ -1083,17 +1133,43 @@ def _discovery_options(args):
     return options
 
 
-async def _call_tool(req_id, params):
+def _modern_input_error(error):
+    """Give correction hints without forwarding arbitrary validator or provider text."""
+    if _assessment_scope_error(error):
+        return "assessment_scope_unconfirmed: The requested network could not be confirmed."
+    known = type(error) is ValueError or type(error) is risk._AssessmentInputError
+    detail = error.args[0] if known and len(error.args) == 1 else None
+    if type(detail) is str:
+        # These validators include the supplied value. Only use the field category.
+        if detail.startswith("Invalid token address:"):
+            return "Invalid address. Use an EVM or Solana token address."
+        if detail.startswith("Invalid chain name:"):
+            return "Invalid chain. Use a network ID such as solana or base."
+        if detail.startswith("Invalid limit:"):
+            return "Invalid limit. Use an integer from 1 to 50."
+        if detail in ("address must be a token address string.", "chain_hint must be a network name string.",
+                      "require_requested_network must be a boolean.",
+                      "require_requested_network needs an explicit supported chain_hint.",
+                      "reference_pool_id requires an explicit supported chain_hint.",
+                      "market_ref must be an object.", "Invalid listing: expected mixed or trending",
+                      "min_liquidity_usd must be a finite nonnegative number.",
+                      "min_volume_24h_usd must be a finite nonnegative number.",
+                      "require_activity_both_windows must be a boolean."):
+            return detail
+    return "Invalid tool arguments. Check the tool's input schema."
+
+
+async def _call_tool(req_id, params, *, modern=False):
     name = params.get("name")
-    args = params.get("arguments") or {}
+    args = params.get("arguments", {})
     if not isinstance(args, dict):
-        return _error(req_id, INVALID_PARAMS, "arguments must be an object")
+        return _tool_failure(name, _error(req_id, INVALID_PARAMS, "arguments must be an object"), 101)
 
     try:
         if name == "assess_token_risk":
             hint = args.get("chain_hint")
             if "reference_pool_id" in args and (type(hint) is not str or not hint.strip()):
-                raise ValueError("reference_pool_id requires an explicit supported chain_hint.")
+                raise risk._AssessmentInputError(108, "reference_pool_id requires an explicit supported chain_hint.")
             # Only REST documents chain as an alias. A second explicit value may
             # conflict, but a lone extra field must not replace MCP's default scope.
             hints = (hint, args.get("chain")) if hint else (hint,)
@@ -1121,14 +1197,21 @@ async def _call_tool(req_id, params):
             return _error(req_id, INVALID_PARAMS, "Unknown tool: %s" % name)
     except ValueError as e:
         # Tool errors let the calling model correct input or handle a refused scope.
-        message = str(e)
-        if _assessment_scope_error(e):
-            message = "assessment_scope_unconfirmed: " + message
-        return _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        if modern:
+            message = _modern_input_error(e)
+        else:
+            message = str(e)
+            if _assessment_scope_error(e):
+                message = "assessment_scope_unconfirmed: " + message
+        reply = _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        reason = 109 if _assessment_scope_error(e) else 110
+        if type(e) is risk._AssessmentInputError:
+            reason = e.reason
+        return _tool_failure(name, reply, reason)
     except Exception as e:  # noqa: BLE001
-        return _ok(req_id, {"isError": True,
-                            "content": [{"type": "text",
-                                         "text": "Tool execution failed: %s" % e}]})
+        message = "Tool execution failed." if modern else "Tool execution failed: %s" % e
+        reply = _ok(req_id, {"isError": True, "content": [{"type": "text", "text": message}]})
+        return _tool_failure(name, reply, 111)
 
     payload = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     # structuredContent must be an object, so wrap array results in one

@@ -15,7 +15,12 @@ sell check is disclosed.
 
 ## 🔌 Remote MCP Endpoint (no local install)
 
-> Building on this? **hello@vetagent.dev** reaches a person, and the maintainer will tell you before anything changes under you. The server counts calls but records no identities, so it can see that it is being used and never by whom &mdash; say who you are with `X-MCP-Client`, or an email, and an integration stops being anonymous traffic.
+> Building on this? **hello@vetagent.dev** reaches a person, and the maintainer will tell you before anything changes under you.
+
+No tool requires an `X-MCP-Client` header. The usage writer recognizes only a fixed set
+of labels. An unrecognized external name leaves the client field empty. Standard
+`clientInfo` metadata on `initialize` applies only to the handshake. Keep personal
+details, credentials and query data out of both fields.
 
 Connect directly over MCP-over-HTTP to the endpoint:
 

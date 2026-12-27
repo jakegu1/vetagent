@@ -5,9 +5,11 @@ this file only dispatches routes. The entrypoint class has to be named Default â
 Cloudflare requires it. request.url is a string, so parse it with urlparse.
 """
 
+import base64
 import json
 import os
 import re
+from ipaddress import IPv4Address
 from urllib.parse import parse_qsl, urlparse, urlsplit
 
 from workers import Response, WorkerEntrypoint
@@ -407,7 +409,8 @@ _CORS = {
     # x-mcp-client lets a caller name itself on every request, not only on initialize.
     # Without it here, a cross-origin caller that tries is blocked by its own browser.
     "access-control-allow-headers":
-        "content-type, accept, mcp-protocol-version, mcp-session-id, x-mcp-client",
+        "content-type, accept, mcp-protocol-version, mcp-method, mcp-name, mcp-session-id, x-mcp-client",
+    "access-control-expose-headers": "mcp-protocol-version, retry-after",
     "access-control-max-age": "86400",
 }
 
@@ -439,14 +442,13 @@ def _record(env, blobs, doubles):
 
 
 def _client_name(request):
-    """Get the MCP client name. It is the cleanest signal for whether the caller is
-    external â€” the client declares it itself, and it carries no personal data."""
+    """Legacy extraction only. This string is not suitable for recording."""
     try:
         ua = request.headers.get("user-agent") or ""
     except Exception:  # noqa: BLE001
         ua = ""
     # Keep a coarse client identifier only; drop the version and everything after it
-    ua = ua.split("/")[0].strip().lower()[:32]
+    ua = ua.split("/")[0].strip().lower()[:32] if isinstance(ua, str) else ""
     return ua or "unknown"
 
 
@@ -488,10 +490,70 @@ def _from_our_own_page(request):
             continue
         if not value:
             continue
-        host = value.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
-        if _is_our_host(host):
+        try:
+            url = urlsplit(value)
+            host = url.hostname or ""
+        except ValueError:
+            continue
+        if url.scheme in ("https", "http") and url.username is None and _is_our_host(host):
             return True
     return False
+
+
+# Match whole labels before truncation or version handling. The ordinary names
+# are the existing ambiguous families, not evidence of distinct integrations.
+_CLIENT_FAMILIES = frozenset({
+    "claude-code", "curl", "python-requests", "unknown", "node", "undici", "mozilla",
+    "python-httpx", "python-httpx2", "go-http-client", "bun",
+})
+_SELF_CLIENTS = frozenset({
+    "vetagent-manual-probe", "vetagent-bench", "vetagent-contract-test", LANDING_CLIENT,
+    "vetagent-check-page", "vetagent-apify-demo", "vetagent-apify-local", "vetagent-apify-owner",
+    "vetagent-production-probe", "vetagent-coverage-probe",
+})
+_UA_PRODUCT = re.compile(r"([a-z0-9-]+)/[0-9]+(?:\.[0-9]+)*(?:[ \t]+\([^)\r\n]*\)(?:[ \t]+[^\r\n]+)?)?")
+
+
+def _client_label(value, *, user_agent=False):
+    if not isinstance(value, str):
+        return ""
+    # Only the exact smoke tag is excluded from the production verdict series.
+    if value == "vetagent-ci-smoke":
+        return value
+    name = value.strip(" \t").lower()
+    if name.startswith("growth-os-"):
+        return "vetagent-growth-other"
+    if user_agent:
+        product = _UA_PRODUCT.fullmatch(name)
+        if product:
+            name = product[1]
+    if name in _SELF_CLIENTS and value.isascii():
+        return name
+    if name.startswith("vetagent-"):
+        return "vetagent-other"
+    if value.isascii() and (name in _CLIENT_FAMILIES or name == "apify-vetagent"):
+        return name
+    return ""
+
+
+def _usage_client(request, initialize=None):
+    """Only this message's original declaration may supplement its HTTP metadata."""
+    try:
+        header = request.headers.get(CLIENT_HEADER)
+        if header is not None:
+            label = _client_label(header)
+            if label.startswith("vetagent-"):
+                return label
+        if _from_our_own_page(request):
+            return LANDING_CLIENT
+        if header is not None:
+            return label  # An unrecognized tag must not fall through to a generic UA.
+        if isinstance(initialize, dict) and "clientInfo" in initialize:
+            info = initialize["clientInfo"]
+            return _client_label(info.get("name")) if isinstance(info, dict) else ""
+        return _client_label(request.headers.get("user-agent"), user_agent=True)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 _UPSTREAM_STATUS = re.compile(r"\b(dexscreener|coingecko|geckoterminal|honeypot\.is|rugcheck)"
@@ -538,7 +600,8 @@ def _why_unknown(answer):
     return "|".join([kind] + _gap_tags(answer))[:160]
 
 
-_CATEGORY_WORD = re.compile(r"^[a-z_]{1,24}$")
+# Both fallback-weight signals are public engine categories too.
+_DRIVER_CATEGORIES = frozenset(risk._CATEGORY_WEIGHT).union({"drained", "price_disagreement"})
 
 
 def _why_high(answer):
@@ -550,15 +613,15 @@ def _why_high(answer):
     our own failure can convict someone else's token: on 2026-09-21 an outage of ours met
     the no-trace escalation and came back `high` 70 (BACKLOG W58), and nothing in
     production could have said how often, because a `high` was stored as a count. The
-    driver contributes only its category, an engine literal checked against a word
-    pattern -- never its name or message, which carry figures -- and the gaps use the
+    driver contributes only its category, checked against the engine's literal
+    categories. Its name and message stay out of the row. The gaps use the
     fixed classes above, so nothing an upstream wrote can reach this field.
     """
     if not isinstance(answer, dict) or answer.get("risk_level") != "high":
         return ""
     driver = answer.get("driver") if isinstance(answer.get("driver"), dict) else {}
     category = str(driver.get("category") or "")
-    head = "driver=" + (category if _CATEGORY_WORD.match(category)
+    head = "driver=" + (category if category in _DRIVER_CATEGORIES
                         else ("none" if not driver else "other"))
     return "|".join([head] + _gap_tags(answer))[:160]
 
@@ -573,7 +636,9 @@ def _gap_tags(answer):
     fixed vocabulary of `_GAP_CLASSES` and `_UPSTREAM_STATUS` -- shared by every verdict
     whose reason is recorded, so the two can never describe one gap in different words."""
     per_dim = {}
-    for gap in ((answer.get("evidence") or {}).get("data_gaps") or []):
+    evidence = answer.get("evidence")
+    gaps = evidence.get("data_gaps") if isinstance(evidence, dict) else None
+    for gap in (gaps if isinstance(gaps, (list, tuple)) else ()):
         if not isinstance(gap, dict):
             continue
         dim = str(gap.get("dimension") or "")
@@ -597,24 +662,11 @@ def _gap_tags(answer):
 
 
 def _caller_id(request):
-    """What the caller calls itself: header, then handshake declaration, then User-Agent.
+    """Legacy extraction for compatibility. Never submit this value to analytics.
 
-    **`clientInfo` cannot label the rows the gate counts, and R15 claimed it could.**
-    `declared_client()` reads a contextvar set while handling `initialize`. This server
-    issues no `Mcp-Session-Id`, so every POST is a separate request in a separate
-    context: on the `tools/call` that follows, the contextvar is back at its default.
-    The claim that this "de-mushes 370 requests" is true of handshake rows only -- and
-    handshake rows are exactly the rows `tool_callers()` throws away. For the gate the
-    field was decorative.
-
-    `X-MCP-Client` is the fix that works on the request that matters. Any caller can name
-    itself on every request with one header, it survives having no session, and it is
-    application self-description -- no address, no identity, nothing about a person. It
-    is what the `initialize` instructions invite integrators to send, and our own landing
-    page demo is the first thing to use it, so browser clicks stop hiding inside
-    "mozilla".
-
-    The User-Agent fallback stays, so nothing is lost for callers that send neither.
+    A declaration belongs to one initialize message. Its context variable can
+    persist across batch items, and truncation can make distinct names identical.
+    The usage writer reads the original message and request separately.
     """
     try:
         header = (request.headers.get(CLIENT_HEADER) or "").strip().lower()[:32]
@@ -661,9 +713,52 @@ def _country(request):
         country = getattr(cf, "country", None)
         if country is None and hasattr(cf, "get"):
             country = cf.get("country")
-        return str(country)[:2].upper() if country else "??"
+        if isinstance(country, str) and re.fullmatch("[a-zA-Z]{2}", country):
+            code = country.upper()
+            if code not in ("XX", "ZZ"):
+                return code
+        return "??"
     except Exception:  # noqa: BLE001
         return "??"
+
+
+_HTTP_ROUTE = object()  # A wire method, including the string "http", can never equal this.
+_MCP_METHODS = frozenset({
+    "initialize", "notifications/initialized", "notifications/cancelled", "notifications/progress",
+    "ping", "server/discover", "tools/list", "tools/call",
+})
+_TOOL_OUTCOMES = {
+    "assess_token_risk": ("low", "medium", "high", "unknown"),
+    "get_token_liquidity": ("ok", "not_found", "drained", "unpriced", "unavailable"),
+    "find_new_hot_pools": ("ok", "partial"),
+}
+
+
+def _usage_outcome(tool, answer):
+    if isinstance(answer, dict):
+        return answer.get("risk_level" if tool == "assess_token_risk" else "status")
+    return ""
+
+
+def _record_usage(env, request, method, tool, verdict, answer, error, *, initialize=None, failure=None):
+    """Final projection for all routes, before the database adapter and its index."""
+    if method is _HTTP_ROUTE:
+        method = "http"
+    elif not isinstance(method, str) or method not in _MCP_METHODS:
+        method = "?"
+    if (method not in ("tools/call", "http") or not isinstance(tool, str)
+            or tool not in _TOOL_OUTCOMES):
+        tool = ""
+    if error or not isinstance(verdict, str) or verdict not in _TOOL_OUTCOMES.get(tool, ()):
+        verdict = ""
+    reason = _why(answer) if verdict in ("high", "unknown") else ""
+    client = _usage_client(request, initialize if method == "initialize" else None)
+    doubles = [1.0, 1.0 if error else 0.0]
+    if error and method == "tools/call" and tool == "assess_token_risk":
+        # Only the private reply slot is evidence. Never infer a class from wire fields or text.
+        code = getattr(failure, "reason", None) if type(failure) is mcp_server._CallFailure else None
+        doubles.append(float(code) if type(code) is int and 101 <= code <= 113 else 199.0)
+    _record(env, [method, tool, verdict, client, _country(request), reason], doubles)
 
 
 def _truthy(v):
@@ -795,14 +890,145 @@ async def _limit_state(env, request):
 
 
 def _rate_limit_error(message_id):
-    return {"jsonrpc": "2.0", "id": message_id,
-            "error": {"code": -32000,
-                      "message": "Rate limit exceeded: retry after %d seconds"
-                                 % RATE_LIMIT_PERIOD_SECONDS}}
+    message = "Rate limit exceeded: retry after %d seconds" % RATE_LIMIT_PERIOD_SECONDS
+    return mcp_server._CallFailure(mcp_server._error(message_id, -32000, message), 112)
 
 
 def _is_tool_call(message):
     return isinstance(message, dict) and message.get("method") == "tools/call"
+
+
+def _mcp_headers(headers):
+    """Workers Headers already provide case-insensitive lookup and combine duplicates."""
+    if not isinstance(headers, dict):
+        return headers
+    normalized = {}
+    for field in headers:
+        key = field.lower()
+        if key not in ("mcp-protocol-version", "mcp-method", "mcp-name", "origin", "access-control-request-headers"):
+            continue
+        # Never silently accept the last of two conflicting routing fields.
+        normalized[key] = headers[field] if key not in normalized else ""
+    return normalized
+
+
+def _modern_marker(message):
+    """Never route an explicitly modern request through the permissive legacy batch path."""
+    if not isinstance(message, dict):
+        return False
+    # A bare method name also occurs in classic traffic. Without a routing
+    # header or reserved metadata, preserve its classic method error and
+    # per-message accounting, including other calls in the same batch.
+    # A misplaced envelope is still modern. Validation will reject it.
+    for container in (message, message.get("params")):
+        meta = container.get("_meta") if isinstance(container, dict) else None
+        if isinstance(meta, dict) and any(key in meta for key in (
+                mcp_server.PROTOCOL_META, mcp_server.CAPABILITIES_META,
+                "io.modelcontextprotocol/clientInfo", "io.modelcontextprotocol/logLevel")):
+            return True
+    return False
+
+
+def _legacy_initial_offer(body, headers):
+    """An early version header alone does not change an initialize handshake."""
+    if (not isinstance(body, dict) or body.get("method") != "initialize" or body.get("jsonrpc") != "2.0"
+            or type(body.get("id")) not in (str, int) or "result" in body or "error" in body
+            or headers.get("mcp-method") is not None or headers.get("mcp-name") is not None
+            or "_meta" in body or _modern_marker(body)):
+        return False
+    params = body.get("params")
+    proposal = params.get("protocolVersion") if isinstance(params, dict) else None
+    return (isinstance(proposal, str) and bool(proposal.strip()) and
+            all(isinstance(params.get(key, {}), dict) for key in ("capabilities", "clientInfo", "_meta")))
+
+
+def _valid_mcp_origin(origin):
+    # Public cross-origin service. Accept an HTTPS origin, never a URL with a
+    # user, path, query or fragment. Native clients need not supply an Origin.
+    if origin is None:
+        return True
+    if not isinstance(origin, str) or not re.fullmatch(
+            r"https://(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?", origin, re.I | re.ASCII):
+        return False
+    try:
+        parsed = urlsplit(origin)
+        host = parsed.hostname
+        if ":" not in host and host.rsplit(".", 1)[-1].isdigit():
+            IPv4Address(host)  # Reject malformed numeric literals masquerading as DNS labels.
+        return parsed.port != 0 and len(host) <= 253 and (
+            ":" in host or all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                               for label in host.split(".")))
+    except ValueError:
+        return False
+
+
+def _plain_header(value):
+    return isinstance(value, str) and value and value == value.strip() and re.fullmatch(r"[\t\x20-\x7e]+", value)
+
+
+def _matches_mcp_name(header, name):
+    if not _plain_header(header):
+        return False
+    if header.startswith("=?base64?") and header.endswith("?="):
+        try:
+            return base64.b64decode(header[9:-2], validate=True).decode("utf-8") == name
+        except ValueError:
+            return False
+    return header == name
+
+
+def _modern_rejection(body, headers):
+    """Return early for bad envelopes and all notifications, before metering or attribution."""
+    message = body if isinstance(body, dict) else {}
+    notification = "method" in message and "id" not in message
+    req_id = message.get("id")
+    valid_id = type(req_id) in (str, int)
+
+    def reject(code, text, status=400, **data):
+        if notification:
+            return Response("", headers=_CORS, status=status)
+        reply = {"jsonrpc": "2.0", "error": {"code": code, "message": text}}
+        if valid_id:
+            reply["id"] = req_id
+        if data:
+            reply["error"]["data"] = data
+        return _json_response(reply, status=status)
+
+    method = message.get("method")
+    if (message.get("jsonrpc") != "2.0" or "result" in message or "error" in message
+            or not isinstance(method, str) or not method or not (notification or valid_id)):
+        return reject(mcp_server.INVALID_REQUEST, "Expected a single JSON-RPC request or notification")
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if (not isinstance(meta, dict) or mcp_server.PROTOCOL_META not in meta
+            or not isinstance(meta.get(mcp_server.CAPABILITIES_META), dict)):
+        return reject(mcp_server.INVALID_PARAMS, "Expected protocol version and client capabilities in params._meta")
+    version = headers.get("mcp-protocol-version")
+    if (not _plain_header(version) or version != meta[mcp_server.PROTOCOL_META]
+            or not _plain_header(method) or headers.get("mcp-method") != method):
+        return reject(-32020, "Missing or mismatched protocol or method header")
+    name_key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(method)
+    if name_key:
+        name = params.get(name_key)
+        if not isinstance(name, str) or not name:
+            return reject(mcp_server.INVALID_PARAMS, "Expected a name or URI")
+        if not _matches_mcp_name(headers.get("mcp-name"), name):
+            return reject(-32020, "Missing or mismatched name header")
+    elif headers.get("mcp-name") is not None:
+        return reject(-32020, "Unexpected name header")
+    if version != mcp_server.MODERN_PROTOCOL:
+        return reject(-32022, "Unsupported protocol version", requested=version,
+                      supported=list(mcp_server.ALL_PROTOCOLS))
+    if method == "tools/call":
+        if not any(tool["name"] == name for tool in mcp_server.TOOLS):
+            return reject(mcp_server.INVALID_PARAMS, "Unknown tool")
+        if not isinstance(params.get("arguments", {}), dict):
+            return reject(mcp_server.INVALID_PARAMS, "Expected a tool arguments object")
+    if notification:
+        return Response("", headers=_CORS, status=202)
+    if method not in ("server/discover", "tools/list", "tools/call"):
+        return reject(mcp_server.METHOD_NOT_FOUND, "Method not found", status=404)
+    return None
 
 
 async def _read_json(request):
@@ -836,6 +1062,18 @@ class Default(WorkerEntrypoint):
         path = parsed.path.rstrip("/") or "/"
         query = dict(parse_qsl(parsed.query))
 
+        # An explicit modern origin must be checked before any early response,
+        # including preflight, method rejection and the canonical redirect.
+        if path == "/mcp":
+            incoming = _mcp_headers(request.headers)
+            modern = (incoming.get("mcp-protocol-version") == mcp_server.MODERN_PROTOCOL
+                      or incoming.get("mcp-method") is not None or incoming.get("mcp-name") is not None)
+            if not modern and request.method == "OPTIONS":
+                fields = (incoming.get("access-control-request-headers") or "").lower().split(",")
+                modern = any(field.strip() in ("mcp-method", "mcp-name") for field in fields)
+            if modern and not _valid_mcp_origin(incoming.get("origin")):
+                return Response("", headers=_CORS, status=403)
+
         if request.method == "OPTIONS":
             return Response("", headers=_CORS, status=204)
 
@@ -848,7 +1086,8 @@ class Default(WorkerEntrypoint):
             return Response("", headers={"location": location}, status=308)
 
         if path == "/mcp":
-            return await self._handle_mcp(request)
+            with mcp_server.request_context():
+                return await self._handle_mcp(request, incoming, modern)
 
         if path == "/":
             try:
@@ -960,9 +1199,12 @@ class Default(WorkerEntrypoint):
         if limited_tool:
             state = await _limit_state(self.env, request)
             if state == "limited":
-                # Recorded as a failed call to the tool it was, so the gate sees it and a
-                # refusal never counts as a verdict.
-                self._record_http_error(request, limited_tool)
+                # Only POST routes the bare assessment path to a tool. Keep
+                # the denial visible even when admission would return 404.
+                if path == "/assess" and request.method != "POST":
+                    _record_usage(self.env, request, _HTTP_ROUTE, "", "", None, True)
+                else:
+                    self._record_http_error(request, limited_tool)
                 return _json_response(
                     {"error": "rate_limited",
                      "detail": "Too many calls; retry after %d seconds."
@@ -1051,7 +1293,7 @@ class Default(WorkerEntrypoint):
 
         return _json_response({"error": "not_found", "detail": "Not Found"}, status=404)
 
-    async def _handle_mcp(self, request):
+    async def _handle_mcp(self, request, incoming, modern):
         """MCP streamable-http: POST one JSON-RPC message, get one response back."""
         if request.method == "GET":
             # In streamable-http, GET opens an SSE stream. We don't push from the
@@ -1066,15 +1308,27 @@ class Default(WorkerEntrypoint):
             return _json_response({"error": "method_not_allowed"}, status=405,
                                   extra_headers={"allow": "POST, OPTIONS"})
 
+        asked = incoming.get("mcp-protocol-version")
         try:
             body = await request.json()
         except Exception:
-            return _json_response(
-                {"jsonrpc": "2.0", "id": None,
-                 "error": {"code": mcp_server.PARSE_ERROR, "message": "Parse error"}},
-                status=400)
+            error = {"jsonrpc": "2.0", "error": {"code": mcp_server.PARSE_ERROR, "message": "Parse error"}}
+            if not modern:
+                error["id"] = None
+            return _json_response(error, status=400)
 
-        headers = {"mcp-protocol-version": mcp_server.PROTOCOL_VERSION}
+        messages = body if isinstance(body, list) else [body]
+        if asked == mcp_server.MODERN_PROTOCOL and _legacy_initial_offer(body, incoming):
+            modern = False
+        elif not modern and len(messages) <= MAX_BATCH and any(_modern_marker(item) for item in messages):
+            modern = True
+            if not _valid_mcp_origin(incoming.get("origin")):
+                return Response("", headers=_CORS, status=403)
+        if modern:
+            rejection = _modern_rejection(body, incoming)
+            if rejection is not None:
+                return rejection
+        headers = {"mcp-protocol-version": mcp_server.MODERN_PROTOCOL if modern else mcp_server.PROTOCOL_VERSION}
 
         # Streamable HTTP: "If the server receives a request with an invalid or unsupported
         # `MCP-Protocol-Version`, it MUST respond with `400 Bad Request`." We answered 200 to
@@ -1096,14 +1350,8 @@ class Default(WorkerEntrypoint):
         #   version before it has negotiated, so enforcing there would turn a rule about
         #   subsequent requests into a lockout on the first one.
         #
-        # THE OBLIGATION THIS CREATES, written here because it is the cost of the fix rather
-        # than a footnote to it: when the next protocol version is published, it has to go
-        # into `SUPPORTED_PROTOCOLS` or clients using it will get a 400 from us. Before this
-        # change a new version cost nothing; now it costs one line, and the failure mode of
-        # forgetting is a refusal rather than a warning. `tests/test_upstream_contract.py`
-        # is where a check on the published version list would belong if this ever bites.
-        asked = request.headers.get("mcp-protocol-version")
-        if asked is not None and asked not in mcp_server.SUPPORTED_PROTOCOLS:
+        # The allowlist here only applies to revisions using initialize.
+        if not modern and asked is not None and asked not in mcp_server.SUPPORTED_PROTOCOLS:
             method = None
             if isinstance(body, dict):
                 method = body.get("method")
@@ -1130,7 +1378,7 @@ class Default(WorkerEntrypoint):
                      "error": {"code": mcp_server.INVALID_REQUEST,
                                "message": "Batch too large: at most %d messages per request"
                                           % MAX_BATCH}},
-                    status=400, extra_headers=headers)
+                    status=400, extra_headers=headers if asked is not None else None)
             # One bad message must not take the batch down with it. /mcp is routed
             # before the try/except that guards /assess and /liquidity, so an
             # unforeseen exception here meant no response at all -- for every message
@@ -1145,10 +1393,9 @@ class Default(WorkerEntrypoint):
                 try:
                     r = await mcp_server.handle_mcp_request(item)
                 except Exception:  # noqa: BLE001
-                    r = {"jsonrpc": "2.0",
-                         "id": (item.get("id") if isinstance(item, dict) else None),
-                         "error": {"code": mcp_server.INTERNAL_ERROR,
-                                   "message": "Internal error"}}
+                    req_id = item.get("id") if isinstance(item, dict) else None
+                    reply = mcp_server._error(req_id, mcp_server.INTERNAL_ERROR, "Internal error")
+                    r = mcp_server._CallFailure(reply, 113)
                 # A batched tools/call is still a tool call. This loop returned before
                 # reaching the recording block below, so every message inside a batch was
                 # invisible to the gate -- the same defect as /assess, in the one code
@@ -1171,7 +1418,8 @@ class Default(WorkerEntrypoint):
                 return _json_response(r, status=429, extra_headers=limited)
 
         try:
-            result = await mcp_server.handle_mcp_request(body)
+            dispatch = mcp_server.handle_modern_request if modern else mcp_server.handle_mcp_request
+            result = await dispatch(body)
         except Exception:  # noqa: BLE001
             return _json_response(
                 {"jsonrpc": "2.0",
@@ -1197,13 +1445,21 @@ class Default(WorkerEntrypoint):
         as empty and `tool_callers()` skips it like any other non-call.
         """
         try:
-            method = message.get("method") or "?"
-            tool, verdict = "", ""
-            if method == "tools/call":
-                tool = (message.get("params") or {}).get("name") or ""
-                sc = ((result or {}).get("result") or {}).get("structuredContent") or {}
-                verdict = sc.get("risk_level") or sc.get("status") or ""
-            self._record_call(request, method, tool, verdict, result)
+            if not isinstance(message, dict):
+                return
+            method = message.get("method")
+            params = message.get("params")
+            params = params if isinstance(params, dict) else {}
+            # Rate limiting can precede the legacy dispatcher's id check.
+            # Match it for attribution only, including explicit null and zero.
+            req_id = message.get("id")
+            valid_id = "id" in message and (
+                req_id is None or isinstance(req_id, str)
+                or (isinstance(req_id, (int, float)) and not isinstance(req_id, bool))
+            )
+            tool = params.get("name") if method == "tools/call" and valid_id else ""
+            self._record_call(request, method, tool, None, result,
+                              initialize=params if method == "initialize" else None)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1225,14 +1481,8 @@ class Default(WorkerEntrypoint):
         NOT recorded, here or anywhere -- that invariant is why this server cannot
         identify its callers, and it stands.
         """
-        verdict = ""
-        if isinstance(result, dict):
-            verdict = str(result.get("risk_level") or result.get("status") or "")[:24]
         is_error = isinstance(result, dict) and bool(result.get("error"))
-        _record(self.env,
-                ["http", tool, verdict, _caller_id(request), _country(request),
-                 _why(result)],
-                [1.0, 1.0 if is_error else 0.0])
+        _record_usage(self.env, request, _HTTP_ROUTE, tool, _usage_outcome(tool, result), result, is_error)
         return result
 
     def _record_http_error(self, request, tool):
@@ -1255,16 +1505,20 @@ class Default(WorkerEntrypoint):
         """
         if not tool:
             return                    # never reached a tool: a 404 is not a tool call
-        _record(self.env,
-                ["http", tool, "", _caller_id(request), _country(request), ""],
-                [1.0, 1.0])
+        _record_usage(self.env, request, _HTTP_ROUTE, tool, "", None, True)
 
-    def _record_call(self, request, method, tool, verdict, result):
-        is_error = bool((result or {}).get("error")
-                        or ((result or {}).get("result") or {}).get("isError"))
-        sc = ((result or {}).get("result") or {}).get("structuredContent") \
-            if isinstance(result, dict) else None
-        _record(self.env,
-                [method, tool, verdict, _caller_id(request), _country(request),
-                 _why(sc)],
-                [1.0, 1.0 if is_error else 0.0])
+    def _record_call(self, request, method, tool, verdict, result, *, initialize=None):
+        envelope = result if isinstance(result, dict) else {}
+        error = envelope.get("error")
+        response = envelope.get("result")
+        response = response if isinstance(response, dict) else {}
+        # Notifications never enter the tool dispatcher. A request rejected for
+        # an invalid JSON-RPC id has not reached it either.
+        invalid = isinstance(error, dict) and error.get("code") == mcp_server.INVALID_REQUEST
+        if not isinstance(result, dict) or invalid:
+            tool = ""
+        answer = response.get("structuredContent")
+        if verdict is None:
+            verdict = _usage_outcome(tool, answer)
+        _record_usage(self.env, request, method, tool, verdict, answer,
+                      bool(error or response.get("isError")), initialize=initialize, failure=result)
