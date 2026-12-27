@@ -840,7 +840,7 @@ _ABOUT_TOKEN = "about the token"
 #                          the cure
 #   about the token        what we got back does not contain it. A finding, or the
 #                          absence of one; either way no retry closes it
-#   sell evidence conflict  returned sell observations disagree and need manual review
+#   sell evidence conflict  sell observations disagree with each other or the assessed subject
 #
 # `_finalize` and `_unknown_guidance` both route on these prefixes, which is why an
 # ill-fitting one is not a wording problem: it changes what the caller is told to do.
@@ -1108,6 +1108,9 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
                 if (worst_named["category"] == "honeypot"
                         and (evidence.get("honeypot") or {}).get("is_honeypot") is True):
                     observation = _sell_observation(evidence, data_gaps, include_holder=False)
+    elif level == "high" and _has_subject_conflict(data_gaps):
+        evidence["sell_evidence_conflict"] = True
+        result["recommendation"] += " " + _SELL_SUBJECT_REVIEW + "."
     if level != "low" and observation:
         result["recommendation"] += " " + observation
     if evidence.get("pools_all_empty"):
@@ -1221,7 +1224,8 @@ def _unknown_guidance(result, data_gaps):
     # More than one kind: a clause for each, in the order a caller acts on them.
     parts = []
     if conflicts:
-        parts.append("Sell evidence conflict requires manual review before proceeding")
+        parts.append(_SELL_SUBJECT_REVIEW if _has_subject_conflict(conflicts)
+                     else "Sell evidence conflict requires manual review before proceeding")
     if not_covered:
         parts.append("%s: that is our coverage, not a finding about the token%s"
                      % (_not_covered_clause(not_covered),
@@ -3215,6 +3219,14 @@ def _declared_pool_sides(venue):
 _SELL_ERROR_CONFLICT = "simulation success conflicts with a reported error"
 _SELL_SUMMARY_CONFLICT = "simulation conflicts with the upstream risk summary"
 _HOLDER_SELL_CONFLICT = "simulation conflicts with holder sell evidence"
+_SELL_SUBJECT_ISSUE = "response identifies another token or chain"
+_SELL_SUBJECT_REVIEW = ("The simulation identified another token or chain. "
+                        "Check the token address and network during manual review")
+
+
+def _has_subject_conflict(gaps):
+    reason = _gap(_EVIDENCE_CONFLICT, _SELL_SUBJECT_ISSUE)
+    return any(g.get("reason") == reason for g in gaps)
 
 
 def _sell_evidence_issue(hp, address, chain, pool=None):
@@ -3233,7 +3245,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
             or chain_id is not None and any(
                 key in item and str(item[key]) != str(chain_id)
                 for item, key in ((network, "id"), (venue, "chainId")))):
-        return "response identifies another token or chain"
+        return _SELL_SUBJECT_ISSUE
     venue_info = venue.get("pair", {})
     if not isinstance(venue_info, dict):
         return "invalid response structure"
@@ -3241,7 +3253,7 @@ def _sell_evidence_issue(hp, address, chain, pool=None):
     if any(not isinstance(side, str) or not _looks_evm(side) for side in sides):
         return "invalid response structure"
     if len(sides) == 2 and address.lower() not in {side.lower() for side in sides}:
-        return "response identifies another token or chain"
+        return _SELL_SUBJECT_ISSUE
     if pool and any(key in item and str(item[key]).lower() != pool.lower()
                     for item, key in ((hp, "pairAddress"), (venue, "address"),
                                       (venue_info, "address"))):
@@ -3297,9 +3309,30 @@ def _sell_evidence_conflicts(issue):
     return [part for part in (issue or "").split("; ") if part in conflicts]
 
 
+def _confirmed_subject_conflict(hp, address, chain):
+    """For a rejected response only. One malformed field cannot cancel a valid contradiction."""
+    if not isinstance(hp, dict):
+        return False
+    target = address.lower()
+    token = hp.get("token")
+    claimed = token.get("address") if isinstance(token, dict) else None
+    if isinstance(claimed, str) and _EVM_RE.fullmatch(claimed) and claimed.lower() != target:
+        return True
+    expected = _SIMULATOR_CHAIN_IDS.get(chain)
+    if expected and _reported_simulator_identity(hp)["chain_ids"] - {expected}:
+        return True
+    pair = hp.get("pair")
+    venue = pair.get("pair") if isinstance(pair, dict) else None
+    if not isinstance(venue, dict):
+        return False
+    sides = {s.lower() for s in _declared_pool_sides(venue) if isinstance(s, str) and _EVM_RE.fullmatch(s)}
+    return len(sides) == 2 and target not in sides
+
+
 def _sell_evidence_gap(signals, data_gaps, issue):
     # Keep one scored warning for the response, even when several fields disagree.
-    kind = _EVIDENCE_CONFLICT if _sell_evidence_conflicts(issue) else _UPSTREAM_FAILED
+    conflict = issue == _SELL_SUBJECT_ISSUE or _sell_evidence_conflicts(issue)
+    kind = _EVIDENCE_CONFLICT if conflict else _UPSTREAM_FAILED
     data_gaps.append({"dimension": "sellability", "source": "honeypot.is",
                       "reason": _gap(kind, issue)})
     signals.append(_sig("warn", "Sellability unverified",
@@ -4989,7 +5022,7 @@ def _pool_correspondence(market, response, address, searched_chain, policy_chain
     chain_ids = reported["chain_ids"] | {_SIMULATOR_CHAIN_IDS[chain] for chain in contexts
                                          if chain in _SIMULATOR_CHAIN_IDS}
     identity_issue = _sell_evidence_issue(response, address, policy_chain) in (
-        "invalid response structure", "response identifies another token or chain", "invalid simulator metadata")
+        "invalid response structure", _SELL_SUBJECT_ISSUE, "invalid simulator metadata")
     same_pool = (market_pool and market_chain and reported["chain"] == market_chain
                  and reported["pool"] == market_pool.lower())
     reason = None
@@ -5344,7 +5377,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         # its own pool" is a more informative thing to report than "no record".
         hp_pair = _validated_pool_id(pool_id)
         issue = _sell_evidence_issue(hp, address, hp_chain)
-        unusable = issue in ("invalid response structure", "response identifies another token or chain")
+        unusable = issue in ("invalid response structure", _SELL_SUBJECT_ISSUE)
         supported = not hp_chain or hp_chain in _SIMULATOR_CHAINS
         # A first answer that never ran but still says honeypot is retried like any failed
         # simulation -- and remembered, because a clean trade on our pool does not settle
@@ -5375,7 +5408,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
                               "Sellability network unresolved",
                               "A network could not be established for the sell simulation.")
         elif unusable:
-            _sell_evidence_gap(signals, data_gaps, issue)
+            # A rejection is enough to withhold the result. Only valid declarations
+            # can establish that the simulator answered for a different subject.
+            subject_conflict = _confirmed_subject_conflict(hp, address, hp_chain)
+            detail = _SELL_SUBJECT_ISSUE if subject_conflict else "invalid response structure"
+            _sell_evidence_gap(signals, data_gaps, detail)
         else:
             if supported:
                 await _distinct_sellers(hp, evidence, address, displayed_market)

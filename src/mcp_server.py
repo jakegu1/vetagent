@@ -410,7 +410,8 @@ _ASSESS_OUTPUT_SCHEMA = {
                                           "Even same does not establish simulation success, safety, or "
                                           "wallet/amount-specific executability."},
             "sell_evidence_conflict": {"type": "boolean", "const": True,
-                                       "description": "Independent fields in the sell-simulation response disagree and need manual review."},
+                                       "description": "Sell evidence conflicts internally or with the assessed token "
+                                                      "or network. Review manually."},
             "pool_link_details": _POOL_SCOPE_DETAILS_SCHEMA,
             "reference_pool": _REFERENCE_POOL_SCHEMA,
             "max_sell": {
