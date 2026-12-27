@@ -1065,6 +1065,18 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None, failed
         confidence = "medium"
     evidence["confidence"] = confidence
 
+    # Keep the scored gaps above intact. A cached empty listing describes the
+    # earlier lookup, not the current market. Report its failed refresh below
+    # instead of attributing a present absence to the token.
+    if level == "unknown" and any(dim == "liquidity" for dim, _ in failed_refreshes):
+        absence = _gap(_ABOUT_TOKEN, "no trading pair found")
+        if any(g.get("reason") == absence for g in reported_gaps):
+            reported_gaps = [g for g in reported_gaps if g.get("reason") != absence]
+            for signal in signals:
+                if signal["category"] == "no_liquidity":
+                    signal.update(name="Market listing could not be refreshed",
+                                  message="A cached listing was empty. Current pair availability is unknown.")
+
     driver = _driver(signals)
     result["driver"] = driver
     result.update(
@@ -4807,12 +4819,24 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
                 return _fallback_market_rows(rows, address, network), source
         return None, only_source
 
-    ds = await _fetch_json("https://api.dexscreener.com/latest/dex/tokens/%s" % address)
+    # An empty answer has no rows on which to record its refresh status.
+    # Keep only the sources of accepted negatives and publish them only if
+    # the final answer relies on them. Several networks can share a source.
+    stale_empty = []
+
+    def note_empty(url, name):
+        if name not in stale_empty and any(hit == url for hit, _ in (_stale_hits() or ())):
+            stale_empty.append(name)
+
+    ds_url = "https://api.dexscreener.com/latest/dex/tokens/%s" % address
+    ds = await _fetch_json(ds_url)
     home_unreadable, want = False, ""
     primary = None
     if isinstance(ds, dict) and "pairs" in ds:
         rows = ds["pairs"] if ds["pairs"] is not None else []
         primary = _dex_market_rows(rows, address)
+        if primary == []:
+            note_empty(ds_url, "dexscreener")
     if network_selection and network_selection.get("lookup") == "incompatible_address":
         scope = _home_scope(primary, target=address)
         if scope and (scope[0].get("chainId") or "").lower() not in _FORK_OF:
@@ -4881,6 +4905,7 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
             answered = True
             if pools:
                 return pools, name
+            note_empty(url, name)
             break               # an answer, and it was empty: the next source is the same data
         if not answered:
             unanswered.append(net)
@@ -4892,6 +4917,8 @@ async def _load_pairs(address, chain_hint, *, network_selection=None, only_sourc
         # DexScreener answered and lists nothing; the fallback could not be asked about at
         # least one network the token might be on. Nobody observed an absence there.
         return None, _UNCONFIRMED
+    if stale_empty and (reads := _LIQUIDITY_MARKET_READS.get()) is not None:
+        reads["stale_empty"] = stale_empty
     return [], "dexscreener"
 
 
@@ -5201,6 +5228,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
         _LIQUIDITY_MARKET_READS.reset(tracking)
     scope = _home_scope(pairs, chain_hint, address)
     stale_market = any(reads["rows"].get(id(row), (None, None, False))[2] for row in scope)
+    stale_empty = reads.get("stale_empty", ())
     del reads  # Release discarded listings before the remaining requests.
     observed_chain = ((scope[0].get("chainId") or "").lower() if scope else "")
     ambiguous_market = bool(selection and any((p.get("chainId") or "").lower() != observed_chain for p in scope))
@@ -5437,6 +5465,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             if subject_conflict:
                 if stale_market:
                     failed_refreshes.append(("liquidity", source))
+                failed_refreshes.extend(("liquidity", name) for name in stale_empty)
                 if any(url == hp_url for url, _ in (_stale_hits() or ())):
                     failed_refreshes.append(("sellability", "honeypot.is"))
         else:
