@@ -1167,6 +1167,7 @@ def _mcp_assessment_hint(args):
 
 def _check_mcp_subject(args, hint, fields):
     """Only direct repeats of the arguments are safe. Never inspect extension contents."""
+    _assessment_reference(fields)  # Reject selectors without adopting a misplaced reference.
     for key, value in fields.items():
         if key in ("address", "reference_pool_id"):
             original = args.get(key)
