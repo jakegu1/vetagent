@@ -232,8 +232,8 @@ _STALE_CAPS_CONFIDENCE = True
 # A context variable is per-task, and each request is its own task.
 _STALE_HITS = contextvars.ContextVar("vetagent_stale_hits")
 _CACHE_RESIDENCE = contextvars.ContextVar("vetagent_cache_residence", default=0)
-# Only liquidity needs the timestamp of the selected market row. The request-wide
-# cache age also covers lookups that end up contributing no selected market.
+# Track which rows came from a failed refresh and, for liquidity, when they were read.
+# The request-wide cache age also covers lookups that contributed no selected market.
 _LIQUIDITY_MARKET_READS = contextvars.ContextVar("vetagent_liquidity_market_reads", default=None)
 
 
@@ -940,7 +940,7 @@ def _driver_phrase(driver):
     return '"%s" (%s)' % (_ascii_safe(driver["name"], 60), _ascii_safe(driver["category"], 24))
 
 
-def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
+def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None, failed_refreshes=()):
     """Roll everything up. Fail closed: a missing critical dimension means unknown,
     never an optimistic default.
     """
@@ -1091,6 +1091,14 @@ def _finalize(address, signals, evidence, data_gaps, *, recheck_gap=None):
             "unknown": "Not assessed. A critical check could not be completed, so this is NOT a low-risk result and must not justify a trade. See evidence.data_gaps.",
         }[level])
     if level == "unknown":
+        # Stale evidence still participated in scoring. A retry can refresh it,
+        # but cannot resolve a contradiction about the simulation's subject.
+        if failed_refreshes:
+            reported_gaps = list(reported_gaps)
+            for dimension, source in failed_refreshes:
+                reported_gaps.append({"dimension": dimension, "source": source,
+                                      "reason": _gap(_UPSTREAM_FAILED, "refresh failed, cached response used")})
+            evidence["data_gaps"] = reported_gaps
         _unknown_guidance(result, reported_gaps)
         # An `unknown` used to end there, and everything the engine DID find stayed in
         # signals[] where only a caller who walks the list would see it. On Solana that
@@ -5170,6 +5178,7 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     zero_estimate = None
     hp, hp_chain, requested_chain, requested_pool, scope_retry = None, None, None, None, None
     recheck_gap = None
+    failed_refreshes = []
     adopted_response = "none"
 
     # Which chain this answer is about, recorded before anything is concluded from it.
@@ -5179,8 +5188,17 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
     # whether or not any of them can be priced. Failing that, a hint we recognise. Failing
     # that, empty, and callers can see that we did not know.
     chain_hint, selection = _market_network_preference(address, chain_hint)
-    pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+    # A stale search or an unused fallback can share a host with the selected
+    # market. Retain the refresh status of the assessed rows themselves.
+    reads = {"cache_at": {}, "rows": {}}
+    tracking = _LIQUIDITY_MARKET_READS.set(reads)
+    try:
+        pairs, source = await _load_pairs(address, chain_hint, network_selection=selection)
+    finally:
+        _LIQUIDITY_MARKET_READS.reset(tracking)
     scope = _home_scope(pairs, chain_hint, address)
+    stale_market = any(reads["rows"].get(id(row), (None, None, False))[2] for row in scope)
+    del reads  # Release discarded listings before the remaining requests.
     observed_chain = ((scope[0].get("chainId") or "").lower() if scope else "")
     ambiguous_market = bool(selection and any((p.get("chainId") or "").lower() != observed_chain for p in scope))
     if ambiguous_market:
@@ -5413,6 +5431,11 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             subject_conflict = _confirmed_subject_conflict(hp, address, hp_chain)
             detail = _SELL_SUBJECT_ISSUE if subject_conflict else "invalid response structure"
             _sell_evidence_gap(signals, data_gaps, detail)
+            if subject_conflict:
+                if stale_market:
+                    failed_refreshes.append(("liquidity", source))
+                if any(url == hp_url for url, _ in (_stale_hits() or ())):
+                    failed_refreshes.append(("sellability", "honeypot.is"))
         else:
             if supported:
                 await _distinct_sellers(hp, evidence, address, displayed_market)
@@ -5490,7 +5513,8 @@ async def assess(address, chain_hint=None, verbose=False, *, require_requested_n
             "An upstream was unreachable, so up to %d seconds old data was used."
             % max(a for _, a in stale), "freshness"))
 
-    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap)
+    result = _finalize(address, signals, evidence, data_gaps, recheck_gap=recheck_gap,
+                       failed_refreshes=failed_refreshes)
     if recheck_gap is not None:
         result["recommendation"] += " The requested-pool recheck was not adopted."
         if result["risk_level"] != "unknown":
