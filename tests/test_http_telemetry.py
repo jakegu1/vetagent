@@ -73,7 +73,7 @@ class FakeRequest:
     def __init__(self, url, method="GET", headers=None):
         self.url = url
         self.method = method
-        self.headers = headers or {"user-agent": "somebodys-bot/1.0"}
+        self.headers = headers or {"user-agent": "curl/8.0"}
         self.cf = {}
 
 
