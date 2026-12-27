@@ -3502,6 +3502,111 @@ def test_f4_public_metadata_is_visible_to_browser_clients():
             verify(label, response, 429 if denied else 200, version, retry if denied else None)
 
 
+def test_f4_modern_tool_error_content_is_bounded():
+    """Real validation happens below the protocol checks and must not reflect field values."""
+    import json
+    import socket
+    from unittest.mock import AsyncMock, patch
+
+    version, prefix = "2026-07-28", "io.modelcontextprotocol/"
+    tools = {"assess_token_risk": "assess", "get_token_liquidity": "liquidity", "find_new_hot_pools": "new_pools"}
+    risk_tool, depth_tool, pools = tools
+    identity = {"name": "vetagent", "version": mcp_server.SERVER_VERSION, "title": "VetAgent"}
+
+    async def post(tool, arguments, *, modern=True, allow=1):
+        worker = entry.Default()
+        limiter = _Limiter(allow)
+        worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+        params = {"name": tool, "arguments": arguments}
+        headers = {"user-agent": "curl/8.0", "cf-connecting-ip": "fixture"}
+        if modern:
+            params["_meta"] = {prefix + "protocolVersion": version, prefix + "clientCapabilities": {}}
+            headers.update({"mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": tool})
+        request = FakeRequest("https://example.invalid/mcp", "POST", headers)
+        request.json = AsyncMock(return_value={"id": 0, "method": "tools/call", "jsonrpc": "2.0", "params": params})
+        rows = []
+        with patch.object(entry, "_record", lambda env, blobs, doubles: rows.append((blobs, doubles))):
+            response = await worker.fetch(request)
+        return response, json.loads(response.body), rows, len(limiter.keys)
+
+    async def exercise():
+        messages = {}
+        for variant in ("!opaque-input-a", "!different-input-b"):
+            cases = [(risk_tool, "address", {"address": variant}, None),
+                     (depth_tool, "address", {"address": variant}, None),
+                     (pools, "chain", {"chain": variant}, None), (pools, "limit", {"limit": variant}, None),
+                     (risk_tool, "require_requested_network",
+                      {"address": ADDRESS, "require_requested_network": variant}, None),
+                     (depth_tool, "market_ref", {"address": ADDRESS, "market_ref": variant}, None),
+                     (pools, "min_volume_24h_usd", {"min_volume_24h_usd": variant}, None),
+                     (risk_tool, "scope", {"address": ADDRESS, "chain_hint": "base", "require_requested_network": True},
+                      risk.AssessmentScopeError("base", variant, variant))]
+            for tool in tools:
+                valid = {"chain": "base"} if tool == pools else {"address": ADDRESS}
+                cases.extend([(tool, "validation", valid, ValueError(variant)),
+                              (tool, "lookalike", valid, ValueError("assessment_scope_unconfirmed: " + variant)),
+                              (tool, "runtime", valid, RuntimeError(variant))])
+            for tool, field, args, failure in cases:
+                if failure is None:
+                    response, reply, rows, debits = await post(tool, args)
+                else:
+                    with patch.object(risk, tools[tool], AsyncMock(side_effect=failure)) as run:
+                        response, reply, rows, debits = await post(tool, args)
+                    check("F4E injected tool ran once " + field, run.await_count == 1)
+                label = field + " " + tool
+                result = reply.get("result", {})
+                content = result.get("content") or [{}]
+                text = content[0].get("text", "")
+                check("F4E complete text error " + label, response.status == 200 and
+                      response.headers.get("mcp-protocol-version") == version and
+                      reply == {"jsonrpc": "2.0", "id": 0, "result": {
+                          "resultType": "complete", "isError": True, "_meta": {prefix + "serverInfo": identity},
+                          "content": [{"type": "text", "text": text}]}} and isinstance(text, str) and bool(text.strip()))
+                check("F4E single bounded tool event " + label, debits == 1 and
+                      rows == [(["tools/call", tool, "", "curl", "??", ""], [1.0, 1.0])])
+                check("F4E no caller text " + label, variant not in repr((reply, response.headers, rows)).lower())
+                check("F4E stable explanation " + label, text == messages.setdefault((tool, field), text))
+                check("F4E typed scope only " + label,
+                      ("assessment_scope_unconfirmed" in text) == (field == "scope"))
+                if failure is None:
+                    check("F4E names the field " + label, field in text.lower())
+                if field == "runtime":
+                    check("F4E distinguishes execution from input " + tool,
+                          "failed" in text.lower() and text != messages[tool, "validation"])
+                if field in ("validation", "lookalike"):
+                    check("F4E invalid input remains actionable " + label, "invalid" in text.lower())
+
+        with patch.object(risk, "assess", AsyncMock(return_value={"risk_level": "medium"})) as assess:
+            response, reply, rows, debits = await post(risk_tool, [])
+            check("F4E invalid protocol arguments never run", response.status == 400 and
+                  reply.get("error", {}).get("code") == -32602 and "result" not in reply and not rows and not debits)
+            response, reply, rows, debits = await post(risk_tool, {"address": ADDRESS}, allow=0)
+            check("F4E denied call stays a rate error", response.status == 429 and
+                  reply.get("error", {}).get("code") == -32000 and "result" not in reply and
+                  len(rows) == debits == 1 and rows[0][1] == [1.0, 1.0] and not assess.await_count)
+            for modern in (False, True):
+                response, reply, rows, debits = await post(risk_tool, {"address": ADDRESS}, modern=modern)
+                result = reply.get("result", {})
+                check("F4E useful tool data survives", response.status == 200 and
+                      result.get("structuredContent") == {"risk_level": "medium"} and
+                      (result.get("resultType") == "complete") == modern and not result.get("isError") and
+                      len(rows) == debits == 1 and rows[0][1] == [1.0, 0.0])
+        with patch.object(risk, "assess", AsyncMock(side_effect=ValueError("Check this network."))):
+            response, reply, _, _ = await post(risk_tool, {"address": ADDRESS}, modern=False)
+            check("F4E classic tool error keeps its established shape", response.status == 200 and
+                  reply.get("result") == {"isError": True, "content": [{"type": "text", "text": "Check this network."}]})
+
+    async def offline():
+        with (patch.object(risk, "_fetch_json", side_effect=AssertionError) as fetch,
+              patch.object(socket, "getaddrinfo", side_effect=AssertionError) as resolve,
+              patch.object(socket.socket, "connect", side_effect=AssertionError) as connect):
+            await exercise()
+            check("F4E validation never reaches a provider",
+                  not fetch.called and not resolve.called and not connect.called)
+
+    asyncio.run(offline())
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
