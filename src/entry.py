@@ -410,6 +410,7 @@ _CORS = {
     # Without it here, a cross-origin caller that tries is blocked by its own browser.
     "access-control-allow-headers":
         "content-type, accept, mcp-protocol-version, mcp-method, mcp-name, mcp-session-id, x-mcp-client",
+    "access-control-expose-headers": "mcp-protocol-version, retry-after",
     "access-control-max-age": "86400",
 }
 
