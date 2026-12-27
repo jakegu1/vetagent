@@ -973,9 +973,9 @@ def _server_profile(version):
             "Building on this? The maintainer would like to know it is being used, "
             "and will tell you before anything changes under you: "
             "hello@vetagent.dev, or github.com/jakegu1/vetagent/issues. Free, no "
-            "signup, no tracking — "
-            "this server records no addresses, no token queries and no identities, "
-            "which is also why it cannot tell who you are unless you say."
+            "signup. New usage records exclude token and pool addresses. VetAgent may send "
+            "these identifiers to data providers and cache them temporarily with the results. "
+            "See https://vetagent.dev/privacy"
         ),
     }
 

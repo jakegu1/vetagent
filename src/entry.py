@@ -199,11 +199,9 @@ in docs/SCORECARD.md.
 
 ## Privacy
 
-Token addresses you look up are not logged. They are used to query public
-sources and discarded with the response. Aggregate counts only: which tool,
-which verdict, a coarse client name, a country code, and for an unknown answer
-which check could not run (e.g. "liquidity: dexscreener 429"). No IPs, no
-addresses.
+New usage records exclude token and pool addresses. VetAgent may send these
+identifiers to data providers and cache them temporarily with the results.
+GET lookups include the address in the URL. See https://vetagent.dev/privacy
 
 ## Business model
 
@@ -227,25 +225,28 @@ https://vetagent.dev/about    who maintains VetAgent, what it checks, and how to
 _PRIVACY_HTML = pages.render_page("/privacy", "VetAgent - Privacy",
     "What VetAgent records and which providers receive a token or pool address.", """
 <h1>Privacy</h1>
-<p class="sub">VetAgent &middot; last updated 2026-11-26</p>
+<p class="sub">VetAgent &middot; last updated 2026-12-27</p>
 
 <h2>What we collect</h2>
 <p>VetAgent has no accounts or user database. The production site also loads a browser
 metrics script served by Cloudflare.</p>
-<p><strong>Our analytics never records the token address.</strong> That query is the
-most sensitive thing you send us &mdash; it can reveal what you are about to trade
-&mdash; so it is used to fetch public data and then discarded with the response. This
-is a deliberate trade: it means we cannot tell you which tokens are popular, and we
-consider that the correct side of the trade for a tool whose only asset is trust.</p>
-<p>We do keep aggregate usage counts, so we can tell whether anyone is using the
-service. Each call records: which method and tool was invoked, the resulting risk
-level, whether it errored, a coarse client name taken from the user agent, the
-country code Cloudflare attaches at the edge, and -- only when the answer is
-<code>unknown</code> or <code>high</code> -- which check could not run and what the data
-source answered, and for a <code>high</code> the category of the signal that decided it, in
-fixed words such as <code>liquidity:dexscreener 429</code> or
-<code>driver=no_liquidity</code>. <strong>No IP addresses, no full user
-agents, no token addresses, nothing that identifies a person or a request.</strong></p>
+<p><strong>New usage records exclude token and pool addresses, raw IP addresses
+and raw client strings.</strong> We count calls using fixed categories for the
+method, tool, outcome and error status. For some MCP risk assessment errors,
+we also record the type of error.</p>
+<p>When available, we include a country code from Cloudflare and a broad client
+label based on request headers, the client's declaration or the page the request
+came from. For <code>unknown</code> or <code>high</code> verdicts, we may record
+which checks lacked evidence. For <code>high</code> verdicts, we may also record
+the main risk signal. We use fixed labels for these reasons.</p>
+
+<h2>Temporary storage for repeat lookups</h2>
+<p>VetAgent may send token or pool identifiers to the providers listed below.
+We may cache their replies so that anyone requesting the same data can reuse
+the result. Both the cache key and the saved reply can contain addresses.</p>
+<p>We normally reuse data for up to one minute. If a refresh fails, we may use
+a reply up to 15 minutes old. We can reuse contract code for up to 24 hours.
+These limits govern reuse. Actual storage time can vary.</p>
 
 <h2>Saved liquidity observations in your browser</h2>
 <p>The homepage's <strong>Recheck liquidity</strong> action saves at most eight compact
@@ -268,15 +269,13 @@ The service uses it only to compare with the current reply. It does not store or
 history, forward it to data providers, or add an account or tracking identifier.
 The assessment action does not save its token input in browser storage.</p>
 
-<h2>One thing we cannot promise for you</h2>
-<p>The line above is about what <em>we</em> record, and it is enforced in code. It is not
-a claim about the internet. The convenience route <code>GET /assess/&lt;address&gt;</code>
-carries the address in the URL, and URLs are visible to the platform serving the request
-and to anything between you and it. We do not control those logs and neither do you.</p>
-<p>If that matters for what you are looking up, use a route that keeps the address out of
-the URL: the MCP endpoint at <code>/mcp</code> is a POST and carries it in the body, and
-<code>POST /assess</code> accepts <code>{"address": "0x...", "chain_hint": "..."}</code>
-for the same reason. Same answer, same code path.</p>
+<h2>Addresses in URLs</h2>
+<p><code>GET /assess/&lt;address&gt;</code> and <code>GET /liquidity/&lt;address&gt;</code>
+put the address in the URL. Optional pool identifiers can also appear there.
+Browsers and services handling the request may save URLs in history or logs.</p>
+<p>To keep identifiers out of the request URL, send them in the body of
+<code>POST /mcp</code> or, for risk checks, <code>POST /assess</code>.
+Provider lookups and caching still apply.</p>
 
 <h2>What reaches third parties</h2>
 <p>The providers we query depend on the tool, network and pool involved.</p>
@@ -308,15 +307,12 @@ receives a request from VetAgent. The zero and dead addresses are fixed public
 addresses. You do not need to connect a wallet, and the request does not include
 a separate wallet address identifying you.</p>
 
-<h2>Logs</h2>
-<p>Cloudflare, which serves this Worker, keeps standard edge request metadata
-(IP, timestamp, path) for operational and abuse-prevention purposes under its own
-policy. We do not export, retain, sell, or analyse it, and we do not join it to
-anything else.</p>
-<p>To stop one caller using up the free upstream services every other caller depends on,
-tool calls are counted per minute at the edge under a one-way hash of the connecting IP,
-which expires after 70 seconds. The IP itself is not stored; a caller over the limit gets
-HTTP 429 and can retry after a minute.</p>
+<h2>Hosting and rate limits</h2>
+<p>Cloudflare serves VetAgent and can process request details such as your
+IP address, the time and the URL. Its logs are separate from our usage records.</p>
+<p>To limit traffic, we count tool calls per minute using a hash of the connecting
+IP address. We ask the cache to keep each counter for 70 seconds. The actual
+deletion time can vary. If you receive HTTP 429, retry after a minute.</p>
 
 <h2>Not financial advice</h2>
 <p>VetAgent reports observable on-chain risk. It is not investment advice, does not
@@ -326,8 +322,7 @@ of <code>unknown</code> means a critical check could not be completed and must n
 read as low risk.</p>
 
 <h2>Contact</h2>
-<p>Questions about any of the above, or about data this service holds on you (it holds
-none, and this page explains why): <a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>.
+<p>For privacy questions, email <a href="mailto:hello@vetagent.dev">hello@vetagent.dev</a>.
 Anything public &mdash; bugs, a verdict you disagree with &mdash; is better as an issue at
 <a href="https://github.com/jakegu1/vetagent">github.com/jakegu1/vetagent</a>.</p>
 """)

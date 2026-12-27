@@ -103,16 +103,14 @@ rather than guessing, because an agent acting on a confident wrong answer is wor
 an agent that reads "I could not tell". Roughly one answer in seven is this refusal, and
 that is the product working, not an error.
 
-## No auth, no state
+## Access and privacy
 
-No API key. No account. No rate limit you need to negotiate. The server stores no
-addresses, no identities and no token queries, so there is nothing to configure for
-privacy and nothing to revoke.
+No API key or account is required. Rate limits apply. New usage records exclude
+token and pool addresses. VetAgent may send these identifiers to data providers
+and cache them temporarily with the results. See <https://vetagent.dev/privacy>
 
 Free, MIT, one maintainer, no SLA. Source and the benchmark that measures its error rate:
 <https://github.com/jakegu1/vetagent>
 
 If you are installing this for something real, <hello@vetagent.dev> reaches a person.
-The server counts calls but records no identities, so it can see that someone is using it
-and never who -- which makes a header or an email the only way an integration becomes
-visible, and the only way you get told before something changes under you.
+Email us if you want advance notice of changes.
