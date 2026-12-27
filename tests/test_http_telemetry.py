@@ -2931,6 +2931,577 @@ def test_denied_non_calls_cannot_add_a_day_to_the_historical_reader():
               usage.gate_verdict(tools, result)[0] == expected)
 
 
+def test_t169_stateless_http_requests():
+    """Drive the actual dispatcher with no session, no upstream traffic and no raw diagnostics."""
+    import base64
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    version = "2026-07-28"
+    prefix = "io.modelcontextprotocol/"
+    protocol, capabilities = prefix + "protocolVersion", prefix + "clientCapabilities"
+    marker = "private-field"
+    metadata = {protocol: version, capabilities: {}, prefix + "clientInfo": {"name": marker, "version": marker}}
+    rows = []
+    limiter = _Limiter(1000)
+    worker = entry.Default()
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+    assess = AsyncMock(return_value={"risk_level": "unknown", "evidence": {}})
+    liquidity = AsyncMock(return_value={"status": "unpriced"})
+    pools = AsyncMock(return_value={"items": []})
+    tool = "assess_token_risk"
+
+    def packet(method="tools/call", name=tool, arguments=None):
+        params = {"_meta": dict(metadata)}
+        headers = {"mcp-protocol-version": version, "mcp-method": method}
+        if method == "tools/call":
+            params.update(name=name, arguments={} if arguments is None else arguments)
+            headers["mcp-name"] = name
+        return {"jsonrpc": "2.0", "id": 0, "method": method, "params": params}, headers
+
+    def encoded(name):
+        return "=?base64?" + base64.b64encode(name.encode()).decode() + "?="
+
+    async def post(body, headers):
+        request = FakeRequest("https://example.invalid/mcp", "POST", {
+            "cf-connecting-ip": "fixture", "user-agent": "fixture/1",
+            "accept": "application/json, text/event-stream", **headers})
+        request.json = AsyncMock(return_value=body)
+        response = await worker.fetch(request)
+        data = json.loads(response.body) if response.body else {}
+        return response, data if isinstance(data, dict) else {}
+
+    def counts():
+        return len(rows), len(limiter.keys), assess.await_count, liquidity.await_count, pools.await_count
+
+    async def reject(label, body, headers, code, status=400):
+        before = counts()
+        response, data = await post(body, headers)
+        check("T169 rejects " + label, response.status == status and
+              (code is None or data.get("error", {}).get("code") == code) and
+              "result" not in data and marker not in (response.body or "") and before == counts())
+        return data
+
+    async def exercise():
+        preflight = await worker.fetch(FakeRequest("https://example.invalid/mcp", "OPTIONS"))
+        allowed = preflight.headers.get("access-control-allow-headers", "").lower().replace(" ", "").split(",")
+        check("T169 allows browser headers", preflight.status == 204 and
+              {"mcp-method", "mcp-name", "mcp-protocol-version", "x-mcp-client"} <= set(allowed))
+
+        body, headers = packet("tools/list")
+        body["params"]["_meta"] = {protocol: version, capabilities: {}}
+        response, data = await post(body, {k.title(): v for k, v in headers.items()})
+        listing = data.get("result", {})
+        check("T169 pinned list needs no handshake or clientInfo", response.status == 200 and
+              response.headers.get("mcp-protocol-version") == version and data.get("id") == 0 and
+              listing.get("tools") == mcp_server.TOOLS and len(listing.get("tools", [])) == 3)
+        check("T169 listing is not tool usage", counts() == (1, 0, 0, 0, 0) and rows[0][0][:2] == ["tools/list", ""])
+
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": version, "clientInfo": {"name": "handshake", "version": "1"}}}
+        old, data = await post(init, {"mcp-protocol-version": "unsupported"})
+        legacy = data.get("result", {})
+        check("T169 old initialization negotiates only a legacy version", old.status == 200 and
+              version not in mcp_server.SUPPORTED_PROTOCOLS and legacy.get("protocolVersion") == "2025-06-18"
+              and "resultType" not in legacy)
+        identity = legacy.get("serverInfo")
+        check("T169 listing includes response metadata", listing.get("resultType") == "complete" and
+              listing.get("_meta") == {prefix + "serverInfo": identity})
+
+        body, headers = packet("server/discover")
+        body["id"] = "discover"
+        declared = mcp_server.declared_client()
+        before = len(rows)
+        response, data = await post(body, headers)
+        discovery = data.get("result", {})
+        check("T169 discovery shares real server guidance without initialization", response.status == 200 and
+              data.get("id") == "discover" and version in discovery.get("supportedVersions", []) and
+              discovery.get("instructions") == legacy["instructions"] and
+              discovery.get("capabilities") == legacy["capabilities"] and discovery.get("resultType") == "complete" and
+              discovery.get("_meta") == {prefix + "serverInfo": identity} and marker not in response.body and
+              mcp_server.declared_client() == declared)
+        check("T169 discovery stays separate from usage and the preceding handshake",
+              len(rows) == before + 1 and rows[-1][0][:4] == ["server/discover", "", "", ""] and not limiter.keys)
+        for method in ("ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe", "initialize"):
+            retired, mirrors = packet(method)
+            if method.startswith("resources/"):
+                retired["params"]["uri"] = "fixture:offline"
+            if method == "logging/setLevel":
+                retired["params"]["level"] = "info"
+            data = await reject("removed " + method, retired, mirrors, -32601, 404)
+            check("T169 retired request has only the matching id and error " + method,
+                  set(data) == {"jsonrpc", "id", "error"} and data["jsonrpc"] == "2.0" and
+                  type(data["id"]) is int and data["id"] == retired["id"] and
+                  not {"cacheScope", "ttlMs", "_meta", "resultType"}.intersection(data["error"]))
+        response, data = await post(*packet("tools/list"))
+        check("T169 list still available after unavailable methods", response.status == 200 and
+              data.get("result", {}).get("tools") == mcp_server.TOOLS)
+
+        for name, engine in [(tool, assess), ("get_token_liquidity", liquidity), ("find_new_hot_pools", pools)]:
+            arguments = {"chain": "base"} if engine is pools else {"address": ADDRESS}
+            body, headers = packet(name=name, arguments=arguments)
+            headers.update({"origin": "https://app.example:8443", "x-mcp-client": entry.LANDING_CLIENT,
+                            "mcp-name": encoded(name)})
+            before, limits, executions = len(rows), len(limiter.keys), engine.await_count
+            response, data = await post(body, headers)
+            result = data.get("result", {})
+            check("T169 direct tool with mirrored encoded name " + name, response.status == 200 and
+                  result.get("resultType") == "complete" and result.get("_meta") == {prefix + "serverInfo": identity} and
+                  result.get("structuredContent") and json.loads(result["content"][0]["text"]) == result["structuredContent"]
+                  and engine.await_count == executions + 1 and marker not in response.body)
+            check("T169 one limit and one self-attributed row " + name, response.headers.get("x-vetagent-ratelimit") == "ok"
+                  and len(limiter.keys) == limits + 1 and len(rows) == before + 1 and
+                  rows[-1][0][:2] == ["tools/call", name] and rows[-1][0][3] == entry.LANDING_CLIENT and
+                  len(rows[-1][0]) == 6 and rows[-1][1] == [1.0, 0.0])
+
+        for name, arguments in [(tool, {"address": ADDRESS, "require_requested_network": marker}),
+                                ("get_token_liquidity", {"address": ADDRESS, "market_ref": marker}),
+                                ("find_new_hot_pools", {"min_volume_24h_usd": marker})]:
+            before = counts()
+            body, headers = packet(name=name, arguments=arguments)
+            response, data = await post(body, {**headers, "x-mcp-client": marker})
+            result = data.get("result", {})
+            check("T169 invalid arguments still return a completed tool error " + name,
+                  response.status == 200 and result.get("resultType") == "complete" and result.get("isError") is True
+                  and "structuredContent" not in result and marker not in response.body and
+                  counts() == (before[0] + 1, before[1] + 1, *before[2:]) and
+                  rows[-1] == (["tools/call", name, "", "", "??", ""], [1.0, 1.0]))
+
+        assess.side_effect = risk.AssessmentScopeError("base", None, "unconfirmed")
+        response, data = await post(*packet(arguments={"address": ADDRESS, "chain_hint": "base",
+                                                       "require_requested_network": True}))
+        result = data.get("result", {})
+        check("T169 strict refusal remains a complete tool error", response.status == 200 and
+              result.get("isError") is True and result.get("resultType") == "complete" and
+              result.get("_meta") == {prefix + "serverInfo": identity} and "structuredContent" not in result and
+              "assessment_scope_unconfirmed" in result["content"][0]["text"] and rows[-1][1] == [1.0, 1.0])
+        assess.side_effect = None
+
+        body, headers = packet()
+        for field in headers:
+            await reject("missing " + field, body, {k: v for k, v in headers.items() if k != field}, -32020)
+            await reject("mismatched " + field, body, {**headers, field: headers[field].upper() + "X"}, -32020)
+        for index, name in enumerate([tool.upper(), encoded(tool.upper()), encoded(tool).replace("base64", "BASE64"),
+                                      "=?base64?bad!?=", "=?base64?/w==?=", " " + tool]):
+            await reject("bad name mirror %d" % index, body, {**headers, "mcp-name": name}, -32020)
+        for index, name in enumerate([encoded(tool), "\u2603", "a\nb"]):
+            named, mirrored = packet(name=name)
+            await reject("unsafe plain name %d" % index, named, mirrored, -32020)
+            await reject("encoded unknown name %d" % index, named, {**mirrored, "mcp-name": encoded(name)}, -32602)
+        await reject("unregistered tool", *packet(name=marker), -32602)
+        await reject("unimplemented method", *packet(marker), -32601, 404)
+        for method, key in [("resources/read", "uri"), ("prompts/get", "name")]:
+            named, mirrored = packet(method)
+            named["params"][key] = marker
+            await reject("missing name for " + method, named, mirrored, -32020)
+            await reject("unsupported " + method, named, {**mirrored, "mcp-name": marker}, -32601, 404)
+
+        for index, origin in enumerate(["null", "http://app.example", "https://app.example/",
+                                        "https://app.example:99999", "https://a.example https://b.example",
+                                        "https://app.example?x", "https://app.example#x", "https://a@b.example",
+                                        "https://app.example\n", "https://.bad.example", ""]):
+            await reject("origin %d" % index, body, {**headers, "Origin": origin}, None, 403)
+        for index, bad in enumerate([None, False, 1.2, {}, []]):
+            await reject("invalid id %d" % index, {**body, "id": bad}, headers, -32600)
+        for index, bad in enumerate([[], [body], None, {}, {"jsonrpc": "2.0", "id": 1, "result": {}},
+                                     {**body, "result": {}}, {**body, "error": {}}, {**body, "jsonrpc": "1.0"},
+                                     {**body, "method": []}]):
+            await reject("invalid envelope %d" % index, bad, headers, -32600)
+        for index, params in enumerate([None, [], {}, {"_meta": []}, {"_meta": {protocol: version}},
+                                        {"_meta": {capabilities: {}}}, {"_meta": {**metadata, capabilities: []}},
+                                        {**body["params"], "arguments": []}, {**body["params"], "name": None}]):
+            await reject("invalid parameters %d" % index, {**body, "params": params}, headers, -32602)
+        future, mirrors = packet()
+        mirrors["mcp-protocol-version"] = future["params"]["_meta"][protocol] = "2099-01-01"
+        data = await reject("unsupported modern revision", future, mirrors, -32022)
+        detail = data.get("error", {}).get("data", {})
+        check("T169 modern negotiation describes available versions", detail.get("requested") == "2099-01-01"
+              and version in detail.get("supported", []) and "2099-01-01" not in detail["supported"])
+
+        legacy_call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool}}
+        await reject("modern metadata without headers", body, {}, -32020)
+        await reject("modern metadata with old header", body, {"mcp-protocol-version": "2025-06-18"}, -32020)
+        await reject("modern metadata with old version and routing headers", body,
+                     {**headers, "mcp-protocol-version": "2025-06-18"}, -32020)
+        await reject("mixed batch before legacy dispatch", [legacy_call, body], {}, -32600)
+        await reject("batch with modern headers", [legacy_call], headers, -32600)
+        await reject("legacy batch with a routing header", [legacy_call], {"Mcp-Method": "tools/call"}, -32600)
+
+        note = {k: v for k, v in body.items() if k != "id"}
+        for index, (message, mirrored, status) in enumerate([
+                (note, headers, 202), ({**note, "params": []}, headers, 400),
+                ({**note, "jsonrpc": "1.0"}, headers, 400),
+                (note, {**headers, "mcp-method": "ping"}, 400)]):
+            before = counts()
+            response, _ = await post(message, mirrored)
+            check("T169 dropped notification %d is bodyless and inert" % index,
+                  response.status == status and not response.body and counts() == before)
+
+        before = counts()
+        limiter.allow = len(limiter.keys)
+        response, data = await post(body, headers)
+        check("T169 modern rate refusal reuses the original throttle", response.status == 429 and
+              response.headers.get("retry-after") == str(entry.RATE_LIMIT_PERIOD_SECONDS) and
+              response.headers.get("mcp-protocol-version") == version and data["error"]["code"] == -32000 and
+              counts() == (before[0] + 1, before[1] + 1, *before[2:]) and rows[-1][1] == [1.0, 1.0])
+        limiter.allow += 10
+        response, data = await post(legacy_call, {})
+        check("T169 legacy call after modern traffic has no inherited metadata", response.status == 200 and
+              "structuredContent" in data["result"] and "_meta" not in data["result"] and "resultType" not in data["result"]
+              and rows[-1][0][3] == "")
+        response, _ = await post([legacy_call], {"mcp-protocol-version": "2025-03-26"})
+        check("T169 old batches still work", response.status == 200 and len(json.loads(response.body)) == 1)
+        check("T169 caller fields and query data stay out of telemetry",
+              marker not in repr(rows) and ADDRESS not in repr(rows))
+
+        malformed, mirrored = packet(arguments={"address": ADDRESS})
+        malformed["params"]["_meta"][capabilities] = []
+        await reject("client capabilities array on a known tool", malformed, mirrored, -32602)
+
+    with patch.object(entry, "_record", lambda env, blobs, doubles: rows.append((blobs, doubles))), \
+            patch.object(risk, "assess", assess), patch.object(risk, "liquidity", liquidity), \
+            patch.object(risk, "new_pools", pools):
+        asyncio.run(exercise())
+
+
+def test_t170_only_modern_discovery_and_tool_lists_have_private_zero_ttl():
+    """The SDK validates these fields after a successful HTTP response."""
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    worker = entry.Default()
+    version = "2026-07-28"
+
+    def post(method, modern=True):
+        params, headers = {}, {}
+        if modern:
+            params["_meta"] = {"io.modelcontextprotocol/protocolVersion": version,
+                               "io.modelcontextprotocol/clientCapabilities": {}}
+            headers = {"mcp-protocol-version": version, "mcp-method": method}
+        if method == "tools/call":
+            headers["mcp-name"] = "assess_token_risk"
+            params.update(name=headers["mcp-name"], arguments={"address": ADDRESS})
+        request = FakeRequest("https://example.invalid/mcp", "POST", headers)
+        request.json = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        response = asyncio.run(worker.fetch(request))
+        return response.status, json.loads(response.body)
+
+    def unhinted(reply):
+        return all("ttlMs" not in part and "cacheScope" not in part
+                   for part in (reply, reply.get("result", {}), reply.get("error", {})))
+
+    status, init = post("initialize", modern=False)
+    check("T170 legacy initialize stays unhinted", status == 200 and "result" in init and unhinted(init))
+    status, listed = post("tools/list", modern=False)
+    check("T170 legacy tools stay unhinted", status == 200 and unhinted(listed) and
+          listed.get("result") == {"tools": mcp_server.TOOLS})
+    for method in ("server/discover", "tools/list"):
+        status, reply = post(method)
+        result = reply.get("result", {})
+        check("T170 private integer-zero hints for " + method,
+              status == 200 and type(result.get("ttlMs")) is int and result["ttlMs"] == 0 and
+              result.get("cacheScope") == "private" and "ttlMs" not in reply and "cacheScope" not in reply)
+        check("T170 retains modern declarations for " + method,
+              result.get("resultType") == "complete" and
+              result.get("_meta") == {"io.modelcontextprotocol/serverInfo": init["result"]["serverInfo"]} and
+              (result.get("tools") == listed["result"]["tools"] if method == "tools/list" else
+               version in result.get("supportedVersions", []) and
+               all(result.get(key) == init["result"][key] for key in ("instructions", "capabilities"))))
+
+    status, reply = post("ping")
+    check("T170 modern ping is unavailable", status == 404 and reply.get("id") == 1 and
+          reply.get("error", {}).get("code") == -32601 and "result" not in reply and unhinted(reply))
+    status, reply = post("ping", modern=False)
+    check("T170 classic ping stays unhinted", status == 200 and reply == {"id": 1, "jsonrpc": "2.0", "result": {}}
+          and unhinted(reply))
+    status, reply = post("unknown")
+    check("T170 protocol errors stay unhinted", status == 404 and "error" in reply and unhinted(reply))
+    with patch.object(risk, "assess", AsyncMock(side_effect=[{"risk_level": "unknown"}, ValueError("refused")])):
+        for failed in (False, True):
+            status, reply = post("tools/call")
+            result = reply.get("result", {})
+            check("T170 tool %s stays unhinted" % ("error" if failed else "result"),
+                  status == 200 and unhinted(reply) and result.get("resultType") == "complete" and
+                  (result.get("isError") is True if failed else "structuredContent" in result))
+
+
+def test_t171_modern_origin_precedes_method_redirect_and_body():
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    version = "2026-07-28"
+    method = {"McP-MeThOd": "tools/call"}
+    name = {"MCP-NAME": "assess_token_risk"}
+    protocol = {"mcp-protocol-version": version}
+    modern = {**protocol, **method, **name}
+    preflight = {"Access-Control-Request-Headers": "Content-Type, mCp-MeTHod"}
+    rejected = {"ORIGIN": "http://example.invalid"}
+    permitted = {"Origin": "https://example.invalid"}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "assess_token_risk", "arguments": {"address": ADDRESS}, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {}}}}
+    worker = entry.Default()
+    limiter, records = _Limiter(20), []
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+    assess = AsyncMock(return_value={"risk_level": "unknown"})
+
+    def verify(label, verb, headers, status, url="https://example.invalid/mcp", *, reads=0, broken=False):
+        request = FakeRequest(url, verb, {"cf-connecting-ip": "fixture", **headers})
+        request.json = AsyncMock(return_value=message, side_effect=ValueError("malformed") if broken else None)
+        before = (len(limiter.keys), assess.await_count, len(records))
+        reply = asyncio.run(worker.fetch(request))
+        calls = int(verb == "POST" and status == 200)
+        check("T171 " + label + " " + verb,
+              reply.status == status and request.json.await_count == reads and
+              (len(limiter.keys), assess.await_count, len(records)) == tuple(n + calls for n in before) and
+              (not calls or json.loads(reply.body)["result"]["resultType"] == "complete"))
+
+    with patch.object(risk, "assess", assess), \
+            patch.object(entry, "_record", lambda *args: records.append(True)):
+        for field, mirror in [("version", protocol), ("method", method), ("name", name)]:
+            for verb in ("GET", "HEAD", "DELETE", "OPTIONS", "POST"):
+                verify("reject before handling " + field, verb, {**mirror, **rejected}, 403)
+        for verb in ("GET", "HEAD"):
+            verify("reject before redirect", verb, {**protocol, **rejected}, 403, "http://vetagent.dev/mcp/")
+        verify("advertised method", "OPTIONS", {**preflight, **rejected}, 403)
+        verify("advertised name", "OPTIONS",
+               {"access-control-request-headers": "accept, Mcp-Name", **rejected}, 403)
+        verify("reject before decoding malformed JSON", "POST", {**modern, **rejected}, 403, broken=True)
+        verify("body-only marker", "POST", rejected, 403, reads=1)
+        verify("legacy route", "GET", rejected, 405)
+        verify("legacy preflight", "OPTIONS", {"access-control-request-headers": "x-mcp-client", **rejected}, 204)
+        verify("other path", "GET", {**modern, **rejected}, 200, "https://example.invalid/health")
+        for label, origin in [("absent", {}), ("allowed", permitted)]:
+            for verb in ("GET", "HEAD", "DELETE"):
+                verify(label, verb, {**method, **origin}, 405)
+            for verb in ("GET", "HEAD"):
+                verify(label + " redirect", verb, {**protocol, **origin}, 308, "http://vetagent.dev/mcp/")
+            verify(label + " preflight", "OPTIONS", {**preflight, **origin}, 204)
+            verify(label + " explicit", "OPTIONS", {**name, **origin}, 204)
+            verify(label + " malformed", "POST", {**modern, **origin}, 400, reads=1, broken=True)
+            verify(label + " valid", "POST", {**modern, **origin}, 200, reads=1)
+
+
+def test_t172_only_a_traditional_initialize_can_offer_the_modern_header_early():
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    version = "2026-07-28"
+    header = {"mcp-protocol-version": version}
+    meta = {"io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {}}
+    params = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}}
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params}
+    worker = entry.Default()
+    limiter, records = _Limiter(10), []
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+
+    def post(message, fields):
+        records.clear()
+        request = FakeRequest("https://example.invalid/mcp", "POST", {"cf-connecting-ip": "fixture", **fields})
+        request.json = AsyncMock(return_value=message)
+        reply = asyncio.run(worker.fetch(request))
+        return reply.status, reply.headers, json.loads(reply.body) if reply.body else None, tuple(records)
+
+    with patch.object(entry, "_record", lambda env, blobs, doubles: records.append((blobs, doubles))):
+        for requested, expected in [("2025-03-26", "2025-03-26"), (version, "2025-06-18")]:
+            message = {**init, "id": "offer" if requested == version else 0,
+                       "params": {**params, "protocolVersion": requested}}
+            reference = post(message, {"mcp-protocol-version": "unnegotiated"})
+            status, _, data, rows = reference
+            check("T172 classic reference negotiation " + requested, status == 200 and
+                  data["result"]["protocolVersion"] == expected and "resultType" not in data["result"] and
+                  len(rows) == 1 and rows[0][0][:3] == ["initialize", "", ""] and rows[0][1] == [1.0, 0.0])
+            check("T172 early version preserves handshake " + requested,
+                  post(message, header) == reference and version not in mcp_server.SUPPORTED_PROTOCOLS)
+
+        def reject(label, message, fields=None, status=400, code=-32602):
+            received, _, data, rows = post(message, {**header, **(fields or {})})
+            check("T172 no downgrade for " + label, received == status and not rows and not limiter.keys and
+                  (not data if code is None else (data or {}).get("error", {}).get("code") == code))
+
+        reject("rejected origin", init, {"Origin": "null"}, status=403, code=None)
+        reject("different method", {**init, "method": "tools/list"})
+        reject("method mirror", init, {"Mcp-Method": "initialize"})
+        reject("name mirror", init, {"MCP-NAME": "fixture"})
+        marked = {**init, "params": {**params, "_meta": meta}}
+        reject("modern metadata", marked, code=-32020)
+        reject("partial modern metadata", {**init, "params": {**params, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": version}}})
+        reject("modern initialize", marked, {"mcp-method": "initialize"}, status=404, code=-32601)
+        reject("batch", [init], code=-32600)
+        reject("notification", {key: value for key, value in init.items() if key != "id"}, code=None)
+        for index, patch_fields in enumerate([{"id": None}, {"id": True}, {"id": 0.5}, {"id": []},
+                                               {"result": {}}, {"error": {}}, {"jsonrpc": "1.0"}]):
+            reject("malformed envelope %d" % index, {**init, **patch_fields}, code=-32600)
+        for index, invalid in enumerate([None, [], {}, {"protocolVersion": False}, {"protocolVersion": ""}]):
+            reject("malformed proposal %d" % index, {**init, "params": invalid})
+
+
+def test_t173_oversized_batches_do_not_negotiate_or_scan_the_tail():
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    worker = entry.Default()
+    limit = entry.MAX_BATCH
+    limiter, records = _Limiter(limit), []
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+    legacy = [_call(ADDRESS, i) for i in range(limit)]
+    last = _call(ADDRESS, limit)
+    last["params"]["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {}}
+    assess = AsyncMock(return_value={"risk_level": "unknown"})
+
+    def post(batch, version=None):
+        headers = {"cf-connecting-ip": "fixture"}
+        if version:
+            headers["mcp-protocol-version"] = version
+        request = FakeRequest("https://example.invalid/mcp", "POST", headers)
+        request.json = AsyncMock(return_value=batch)
+        reply = asyncio.run(worker.fetch(request))
+        return reply, json.loads(reply.body)
+
+    with patch.object(entry, "_modern_marker", wraps=getattr(entry, "_modern_marker", None), create=True) as marker, \
+            patch.object(entry, "_record", lambda *args: records.append(True)), patch.object(risk, "assess", assess):
+        for label, version in [("unversioned", None), ("legacy", mcp_server.PROTOCOL_VERSION)]:
+            marker.reset_mock()
+            reply, data = post(legacy + [last], version)
+            check("T173 bounded refusal " + label, reply.status == 400 and data["error"]["code"] == -32600 and
+                  "at most %d messages" % limit in data["error"]["message"] and
+                  all(reply.headers.get(k) == v for k, v in entry._CORS.items()))
+            check("T173 no scan or execution " + label,
+                  not marker.called and not limiter.keys and not assess.await_count and not records)
+            check("T173 response version " + label, reply.headers.get("mcp-protocol-version") == version)
+        reply, data = post(legacy)
+        check("T173 scan spy sees a bounded batch", marker.call_count == limit)
+        check("T173 batch at the cap still works", reply.status == 200 and
+              len(data) == assess.await_count == len(limiter.keys) == len(records) == limit and
+              all("result" in item for item in data))
+
+
+def test_f4_protocol_context_restored_even_on_nested_or_failed_requests():
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    worker = entry.Default()
+    worker.env = types.SimpleNamespace(CALL_LIMITER=_Limiter(10))
+    rows = []
+    version = "2026-07-28"
+    label = "not-a-public-family"
+    prefix = "io.modelcontextprotocol/"
+    private = {prefix + "protocolVersion": version, prefix + "clientCapabilities": {},
+               prefix + "clientInfo": {"name": label, "version": label}}
+    headers = {"McP-MeThOd": "tools/list", "MCP-Protocol-Version": version, "x-mcp-client": label}
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": private}}
+    call = _call(ADDRESS)
+    initial = {"jsonrpc": "2.0", "id": 7, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": label, "version": label}}}
+
+    async def post(body, fields):
+        request = FakeRequest("https://example.invalid/mcp", "POST", {"cf-connecting-ip": "test", **fields})
+        request.json = AsyncMock(return_value=body)
+        return await worker.fetch(request)
+
+    async def nested(*args, **kwargs):
+        check("F4 outer client is isolated before engine", mcp_server.declared_client() == "")
+        token = mcp_server._LAST_CLIENT_INFO.set("outer")
+        try:
+            response = await post(initial, {})
+            check("F4 nested initialize restores its parent context",
+                  response.status == 200 and mcp_server.declared_client() == "outer")
+        finally:
+            mcp_server._LAST_CLIENT_INFO.reset(token)
+        return {"risk_level": "low"}
+
+    async def exercise():
+        token = mcp_server._LAST_CLIENT_INFO.set("caller")
+        try:
+            response = await post(listing, headers)
+            check("F4 modern list accepts mixed-case header fields",
+                  response.status == 200 and mcp_server.declared_client() == "caller" and
+                  response.headers.get("mcp-protocol-version") == version and
+                  json.loads(response.body).get("result", {}).get("resultType") == "complete" and
+                  rows == [(["tools/list", "", "", "", "??", ""], [1.0, 0.0])])
+            before = len(rows)
+            for fields, message in [
+                    ({**headers, "McP-MeThOd": "Tools/List"}, listing),
+                    ({**headers, "mcp-method": "tools/list"}, listing),
+                    (headers, {**listing, "params": {"_meta": {**private, prefix + "clientCapabilities": label}}})]:
+                response = await post(message, fields)
+                check("F4 invalid routing is private and inert", response.status == 400 and
+                      label not in (response.body or "") and label not in repr(response.headers) and
+                      len(rows) == before and mcp_server.declared_client() == "caller")
+            response = await post(call, {"user-agent": "curl/8.0"})
+            check("F4 classic call after nested initialization is independently attributed",
+                  response.status == 200 and json.loads(response.body).get("result", {}).get("structuredContent") ==
+                  {"risk_level": "low"} and mcp_server.declared_client() == "caller" and rows[-2:] == [
+                      (["initialize", "", "", "", "??", ""], [1.0, 0.0]),
+                      (["tools/call", "assess_token_risk", "low", "curl", "??", ""], [1.0, 0.0])])
+            check("F4 no private label or address in bounded events", label not in repr(rows) and
+                  ADDRESS not in repr(rows))
+            request = FakeRequest("https://example.invalid/mcp", "POST", headers)
+
+            async def broken():
+                mcp_server._LAST_CLIENT_INFO.set(label)
+                raise ValueError(label)
+
+            request.json = broken
+            response = await worker.fetch(request)
+            check("F4 failed parse restores context without raw errors", response.status == 400 and
+                  json.loads(response.body) == {"jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}}
+                  and label not in repr(response.headers) and mcp_server.declared_client() == "caller")
+        finally:
+            mcp_server._LAST_CLIENT_INFO.reset(token)
+
+    with patch.object(risk, "assess", nested), \
+            patch.object(entry, "_record", lambda env, blobs, doubles: rows.append((blobs, doubles))):
+        asyncio.run(exercise())
+
+
+def test_f4_public_metadata_is_visible_to_browser_clients():
+    from unittest.mock import AsyncMock, patch
+
+    classic, modern = "2025-06-18", "2026-07-28"
+    retry = str(entry.RATE_LIMIT_PERIOD_SECONDS)
+    exposure = "access-control-expose-headers"
+    protocol = "mcp-protocol-version"
+
+    def verify(label, reply, code, version, delay):
+        declarations = [v for k, v in reply.headers.items() if k.lower() == exposure]
+        names = [v.strip().lower() for line in declarations for v in line.split(",")]
+        check("F4 transport status and public values " + label, reply.status == code and
+              reply.headers.get(protocol) == version and reply.headers.get("retry-after") == delay)
+        check("F4 exposes only protocol and delay " + label, len(declarations) == 1 and
+              sorted(names) == [protocol, "retry-after"] and
+              all(k.lower() != "access-control-allow-credentials" for k in reply.headers))
+
+    with patch.object(risk, "assess", AsyncMock(return_value={"risk_level": "unknown"})), \
+            patch.object(entry, "_record"):
+        for label, method, version, denied in [
+                ("classic", "tools/call", classic, False), ("discover", "server/discover", modern, False),
+                ("list", "tools/list", modern, False), ("modern", "tools/call", modern, False),
+                ("classic denied", "tools/call", classic, True), ("modern denied", "tools/call", modern, True),
+                ("HTTP denied", "http", None, True)]:
+            worker = entry.Default()
+            worker.env = types.SimpleNamespace(CALL_LIMITER=_Limiter(0 if denied else 1))
+            fields = {"origin": "https://app.example", "cf-connecting-ip": "fixture", exposure: "private-field"}
+            if version:
+                fields[protocol] = version
+            message = _call(ADDRESS) if method == "tools/call" else {
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+            if version == modern:
+                fields["mcp-method"] = method
+                if method == "tools/call":
+                    fields["mcp-name"] = message["params"]["name"]
+                message["params"]["_meta"] = {"io.modelcontextprotocol/protocolVersion": modern,
+                                              "io.modelcontextprotocol/clientCapabilities": {}}
+            path = "assess" if method == "http" else "mcp"
+            request = FakeRequest("https://example.invalid/" + path, "POST", fields)
+            request.json = AsyncMock(return_value=message)
+            response = asyncio.run(worker.fetch(request))
+            verify(label, response, 429 if denied else 200, version, retry if denied else None)
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")

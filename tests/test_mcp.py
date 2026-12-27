@@ -1364,6 +1364,54 @@ def test_a2_policy_envelope_errors():
           and _a2_call(module.route_mcp, _a2_envelope({})) == invalid_verdict)
 
 
+def test_a2_policy_requires_final_mcp_results():
+    """An incomplete envelope can carry plausible but unusable assessment data."""
+    module = _a2_module()
+    if module is None:
+        return
+    marker = "private-attachment"
+    target = "0x" + "a1" * 20
+    expected = {"expected_chain": "base", "expected_address": target}
+    invalid = _a2_expected("abstain", "invalid_envelope")
+    cases = [
+        ({"risk_level": "low"}, _a2_expected("continue_evaluation", "checks_ran_without_fatal_signal")),
+        ({"risk_level": "unknown", "unknown_kind": "infrastructure", "next_action": "retry",
+          "retry_after_seconds": 30}, _a2_expected("retry", "infrastructure_retry_advised", 30)),
+    ]
+    for answers, ordinary in cases:
+        payload = dict(answers, address=target, evidence={"chain_searched": "base"}, notes=marker)
+        label = answers["risk_level"]
+        check("F4 HTTP policy unchanged " + label,
+              _a2_call(module.route_http, payload, **expected) == ordinary)
+        for fields in ({}, {"resultType": "complete"}):
+            reply = _a2_envelope(payload)
+            reply["result"].update(fields)
+            check("F4 legacy or complete " + label, _a2_call(module.route_mcp, reply, **expected) == ordinary)
+            check("F4 no completion overrides status " + label,
+                  _a2_call(module.route_mcp, reply, 429, **expected) == invalid)
+            check("F4 no completion overrides top-level errors " + label,
+                  _a2_call(module.route_mcp, dict(reply, error={}), **expected) == invalid)
+            failed = dict(reply, result=dict(reply["result"], isError=True))
+            check("F4 no completion overrides tool errors " + label,
+                  _a2_call(module.route_mcp, failed, **expected) == invalid)
+            check("F4 no completion overrides target mismatch " + label,
+                  _a2_call(module.route_mcp, reply, expected_chain="ethereum") ==
+                  _a2_expected("abstain", "assessment_chain_mismatch"))
+        for index, value in enumerate(("input_required", None, False, 1, [], {}, "", "COMPLETE", "complete ", marker)):
+            reply = _a2_envelope(payload)
+            reply["result"]["resultType"] = value
+            original = copy.deepcopy(reply)
+            check("F4 rejects nonfinal " + label + " %d" % index,
+                  _a2_call(module.route_mcp, reply, **expected) == invalid and reply == original)
+        for value in ("complete", "input_required", None):
+            reply = _a2_envelope(payload)
+            reply["result"]["resultType"] = value
+            run = _a2_cli(json.dumps(reply).encode("utf-8"), ["--transport", "mcp"])
+            want = ordinary if value == "complete" else invalid
+            check("F4 CLI saved reply " + label, run.returncode == 0 and not run.stderr and
+                  run.stdout.decode("utf-8").splitlines() == [json.dumps(want, sort_keys=True)])
+
+
 def test_a2_policy_private_data_and_no_network():
     module = _a2_module()
     if module is None:
