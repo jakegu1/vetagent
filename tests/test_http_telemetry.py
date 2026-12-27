@@ -4515,6 +4515,145 @@ def test_stale_empty_market_cannot_confirm_no_trace():
     asyncio.run(run())
 
 
+def test_usage_disclosures_reach_each_public_reader():
+    """A usage label does not describe provider traffic, cache contents or browser storage."""
+    import json
+    from html import unescape
+
+    worker = entry.Default()
+    summary = ("New usage records exclude token and pool addresses. VetAgent may send these "
+               "identifiers to data providers and cache them temporarily with the results.")
+    policy = "https://vetagent.dev/privacy"
+
+    def text(markup):
+        return " ".join(unescape(re.sub(r"<[^>]+>", "", markup)).split())
+
+    def section(page, heading):
+        return page.partition("<h2>" + heading + "</h2>")[2].split("<h2>", 1)[0].split("<footer>", 1)[0]
+
+    def get(path):
+        response = asyncio.run(worker.fetch(_usage_request(path=path)))
+        check("F27 " + path + " serves the document", response.status == 200 and response.body)
+        return response.body
+
+    def qualified(label, body):
+        check("F27 " + label + " avoids blanket logging and deletion claims", not re.search(
+            r"discarded with the response|then discarded|aggregate counts only|never an ip|"
+            r"records no (addresses|identities)|no tracking|holds none|expires after 70|"
+            r"out of urls and logs|not logged|no auth, no state|stores no addresses|"
+            r"nothing that identifies a person|most of the traffic is crawlers", " ".join(body.lower().split())))
+
+    privacy = get("/privacy")
+    qualified("privacy", text(privacy))
+    usage = text(section(privacy, "What we collect"))
+    check("F27 exclusions concern new usage records and fixed categories",
+          "New usage records exclude token and pool addresses, raw IP addresses and raw client strings." in usage
+          and "fixed categories for the method, tool, outcome and error status" in usage
+          and "For some MCP risk assessment errors, we also record the type of error." in usage)
+    check("F27 optional client and verdict details have bounded scope",
+          "When available, we include a country code from Cloudflare" in usage
+          and "request headers, the client's declaration or the page the request came from" in usage
+          and "For unknown or high verdicts, we may record which checks lacked evidence." in usage
+          and "For high verdicts, we may also record the main risk signal." in usage)
+    cache = text(section(privacy, "Temporary storage for repeat lookups"))
+    check("F27 shared cache keys and replies can contain addresses",
+          "may send token or pool identifiers to the providers listed below" in cache
+          and "anyone requesting the same data can reuse the result" in cache
+          and "Both the cache key and the saved reply can contain addresses." in cache)
+    check("F27 reuse limits do not promise deletion", all(term in cache for term in (
+          "normally reuse data for up to one minute", "If a refresh fails, we may use a reply up to 15 minutes old.",
+          "reuse contract code for up to 24 hours", "These limits govern reuse. Actual storage time can vary.")))
+    urls = text(section(privacy, "Addresses in URLs"))
+    check("F27 GET history and POST body guidance preserve the provider caveat", all(term in urls for term in (
+          "GET /assess/<address>", "GET /liquidity/<address>",
+          "Optional pool identifiers", "may save URLs in history or logs",
+          "send them in the body of POST /mcp or, for risk checks, POST /assess.",
+          "Provider lookups and caching still apply.")))
+    hosting = text(section(privacy, "Hosting and rate limits"))
+    check("F27 host processing and counter lifetime are separate from usage records",
+          all(term in hosting for term in ("IP address, the time and the URL", "logs are separate from our usage records",
+              "hash of the connecting IP address", "ask the cache to keep each counter for 70 seconds",
+              "actual deletion time can vary", "HTTP 429, retry after a minute")))
+    saved = text(section(privacy, "Saved liquidity observations in your browser"))
+    check("F27 local observations and comparison context stay distinct from assessment inputs",
+          all(term in saved for term in ("eight compact observations", "local storage", "Only observations for the current token",
+              "Clear saved observations", "does not store or log this history", "does not save its token input")))
+    providers = text(section(privacy, "What reaches third parties"))
+    check("F27 third parties still receive identifiers for specific checks",
+          "chain and pool identifier to DexScreener" in providers
+          and "pool-specific simulation also sends the selected pool address" in providers
+          and "eth_getCode" in providers and "eth_call" in providers)
+    contact = section(privacy, "Contact")
+    check("F27 privacy retains direct and public contact links",
+          'href="mailto:' in contact and 'href="https://github.com/jakegu1/vetagent"' in contact)
+
+    landing = get("/")
+    visible = landing.partition("<body>")[2].split("<footer>", 1)[0]
+    qualified("homepage", text(visible))
+    question = "What happens to the addresses I look up?"
+    answer = (summary + " A GET lookup puts the address in the URL. "
+              "Recheck liquidity also saves observations in your browser.")
+    faq = section(visible, "Questions people actually ask")
+    paragraph = faq.partition("<h3>" + question + "</h3>")[2].split("</p>", 1)[0]
+    check("F27 visible FAQ distinguishes lookups and saved observations",
+          text(paragraph) == answer + " Privacy →" and 'href="/privacy"' in paragraph)
+    scripts = re.findall(r'<script type="application/ld\+json">(.*?)</script>', landing, re.S)
+    questions = [q for page in map(json.loads, scripts) if page.get("@type") == "FAQPage"
+                 for q in page["mainEntity"]]
+    qualified("structured FAQ", " ".join(q["acceptedAnswer"]["text"] for q in questions))
+    check("F27 structured FAQ matches the visible answer once",
+          [q["acceptedAnswer"]["text"] for q in questions if q["name"] == question]
+          == [answer] and text(paragraph) == answer + " Privacy →")
+    feedback = section(visible, "Using it? Tell me what you are building.")
+    check("F27 feedback limits the inference from usage counts and keeps both links",
+          "Usage counts alone cannot tell me whether a call came from a directory crawler or a working integration."
+          in text(feedback) and 'href="mailto:' in feedback and 'href="https://github.com/jakegu1/vetagent/issues"' in feedback)
+
+    api = get("/api")
+    qualified("API", text(api))
+    example = api.partition("<h3>Plain HTTP</h3>")[2].split("</pre>", 1)[0]
+    check("F27 POST example discusses only the request URL",
+          "POST keeps the address in the request body and out of the request URL" in example
+          and "curl -X POST https://vetagent.dev/assess" in example)
+    limits = section(api, "Limits")
+    check("F27 API limits include storage guidance and both references",
+          summary in text(limits) and "HTTP 429 with Retry-After" in text(limits)
+          and 'href="/privacy"' in limits and 'href="/method"' in limits)
+    for path in ("/llms.txt", "/llms-full.txt"):
+        body = get(path)
+        qualified(path, body)
+        note = body.partition("## Privacy\n")[2].split("\n## ", 1)[0]
+        check("F27 " + path + " places the GET warning in Privacy",
+              " ".join(note.split()) == summary + " GET lookups include the address in the URL. See " + policy)
+
+    with io.open(os.path.join(ROOT, "llms-install.md"), encoding="utf-8") as file:
+        install = " ".join(file.read().split())
+    qualified("install", install)
+    check("F27 installation explains access limits and the privacy link",
+          "## Access and privacy No API key or account is required. Rate limits apply. "
+          + summary + " See <" + policy + ">" in install and "Email us if you want advance notice" in install)
+    check("F27 installation still requires client verification and cautions against trading on unknown",
+          "https://vetagent.dev/mcp" in install and "tools appear" in install
+          and "must never be used to justify a trade" in install)
+
+    version = mcp_server.MODERN_PROTOCOL
+    for method in ("initialize", "server/discover"):
+        params, headers = {}, {}
+        if method == "server/discover":
+            params["_meta"] = {mcp_server.PROTOCOL_META: version, mcp_server.CAPABILITIES_META: {}}
+            headers = {"mcp-protocol-version": version, "mcp-method": method}
+        request = _usage_request(_usage_message(method, params), headers=headers)
+        response = asyncio.run(worker.fetch(request))
+        guidance = json.loads(response.body).get("result", {}).get("instructions", "")
+        qualified(method, guidance)
+        check("F27 " + method + " discloses provider use and caching",
+              response.status == 200 and guidance.endswith("Free, no signup. " + summary + " See " + policy))
+        check("F27 " + method + " retains the decision rule and feedback path",
+              guidance.startswith("Call assess_token_risk before an agent buys, holds, or recommends a token.")
+              and "risk_level 'unknown' means a critical check could not run" in guidance
+              and "must not be used to justify a trade" in guidance and "github.com/jakegu1/vetagent/issues" in guidance)
+
+
 def main():
     print("=" * 68)
     print("HTTP telemetry: the interface the gate could not see")
