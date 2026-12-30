@@ -1848,6 +1848,56 @@ def test_weekly_plan_and_private_reader():
               == {"state": "truncated"})
 
 
+def test_weekly_sampling_peak_domain():
+    """Both projections must respect the UInt32 peak even when all totals agree."""
+    from contextlib import redirect_stderr, redirect_stdout
+    import io
+    from unittest.mock import patch
+
+    core = _weekly_module()
+    env = {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "fake"}
+    maximum = 2**32 - 1
+    for bucket, outcome in (("mcp_risk", "low"), ("rest", "na")):
+        for name, n, weight, peak, valid in (
+            ("maximum peak", 1, maximum, maximum, True),
+            ("oversized peak", 1, maximum + 1, maximum + 1, False),
+            ("wide sum", 2, maximum + 1, maximum, True),
+            ("wide count", maximum + 1, maximum + 1, 1, True),
+        ):
+            label = bucket + " " + name
+            tools = str(weight if bucket == "mcp_risk" else 0)
+            counts = dict(n=str(n), w=str(weight), peak=peak)
+            control = dict(domain="legacy", **counts, tools=tools, results=tools,
+                           errors="0", unknowns="0", sole="0")
+            detail = dict(bucket=bucket, outcome=outcome, **counts)
+            source = _weekly_source(core, empty=True)
+            source["control"].update(rows=1, data=[control])
+            source["detail"].update(rows=1, data=[detail])
+            for key, row in (("control", control), ("detail", detail)):
+                try:
+                    measured = core.measure(row, set(row) - set(counts))
+                except core.Invalid:
+                    measured = None
+                check(label + " validates the " + key + " row",
+                      measured == ((n, weight, peak) if valid else None))
+
+            frames = _weekly_wire(source)
+            replies = iter(frames)
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(output):
+                report = core.read(*_WEEKLY_WINDOW, source)
+                via_wire = core.measure_window(*_WEEKLY_WINDOW, lambda sql: next(replies))
+                with patch.dict(os.environ, env, clear=True), patch.object(core, "_post", side_effect=frames):
+                    code = core.main(["--days", "2"])
+            for reader, result in (("reader", report), ("transport", via_wire)):
+                check(label + " " + reader + " returns only verified observations",
+                      (result["state"] == "observed" and result["summary"]["records"] == n
+                       and result["summary"]["weight"] == weight and result["summary"]["tools"] == int(tools))
+                      if valid else result == {"state": "invalid"})
+            check(label + " preserves silent CLI status",
+                  type(code) is int and (code == 0) == valid and not output.getvalue())
+
+
 def test_weekly_wire_failures_have_no_partial_answer():
     core = _weekly_module()
     if not core:
