@@ -4072,6 +4072,14 @@ def _f21_request(args, modern=False):
     return _usage_request(_usage_message(method, params), headers=headers)
 
 
+_F36_MISSING = ("Invalid token address. params.arguments.address is missing or blank. "
+                "From discovery, pass assessment_args unchanged as the entire arguments object when present. "
+                "Otherwise ask for a verified contract or mint. Never guess an address or chain.")
+_F36_MALFORMED = ("Invalid token address. For params.arguments.address, use a verified EVM token contract "
+                  "(0x + 40 hex digits) or case-sensitive Solana mint (32-44 base58 characters). "
+                  "Avoid symbols, URLs, pool IDs and chain prefixes.")
+
+
 def test_f21_recorded_assessment_failures():
     """Check the validator actually reached, before any provider work, across both transports."""
     import json
@@ -4092,13 +4100,13 @@ def test_f21_recorded_assessment_failures():
                 "to look up a specific market.")
     invalid = "Invalid token address: %r (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)"
     cases = [
-        (Ellipsis, 102, invalid % "", bad_address),
-        ({}, 102, invalid % "", bad_address),
-        ({"address": " \t "}, 102, invalid % "", bad_address),
+        (Ellipsis, 102, _F36_MISSING, _F36_MISSING),
+        ({}, 102, _F36_MISSING, _F36_MISSING),
+        ({"address": " \t "}, 102, _F36_MISSING, _F36_MISSING),
         ({"address": None, "require_requested_network": 1}, 103, bad_string, bad_string),
         ({"address": []}, 103, bad_string, bad_string),
-        ({"address": marker}, 104, invalid % marker, bad_address),
-        ({"address": "?" + marker}, 104, invalid % "", bad_address),
+        ({"address": marker}, 104, _F36_MALFORMED, _F36_MALFORMED),
+        ({"address": "?" + marker}, 104, _F36_MALFORMED, _F36_MALFORMED),
         ({"chain_hint": 1}, 105, bad_hint, bad_hint),
         ({"chain_hint": "base", "chain": "eth"}, 105, "Conflicting assessment network values.", generic),
         ({"require_requested_network": True, "chain_hint": marker}, 105, bad_network, bad_network),
@@ -4173,6 +4181,46 @@ def test_f21_recorded_assessment_failures():
           patch.object(risk, "_fetch_json", side_effect=AssertionError) as upstream):
         asyncio.run(exercise())
         check("F21 never reaches a provider", not upstream.called)
+
+
+def test_f36_address_corrections_neither_adopt_nor_echo_input():
+    import json
+    from unittest.mock import patch
+
+    marker = "opaque-marker"
+    token = "0x" + "aB" * 20
+    flat = {"address": token, "chain_hint": "base", "require_requested_network": True}
+    missing = [{"address": ""}, {"token_address": token}, {"assessment_args": flat}, {"arguments": flat},
+               {marker: flat, "address": "\n\t"}]
+    malformed = [{"address": value, marker: flat} for value in (
+        "SYNTH", token[:-1], "0xabc...", "base_" + token, "0x" + "12" * 32,
+        "https://example.invalid/" + marker + "?token=" + token, token + "\u200b", "?" + marker)]
+    worker, limiter, rows = entry.Default(), _Limiter(1000), []
+    worker.env = types.SimpleNamespace(CALL_LIMITER=limiter)
+
+    async def exercise():
+        for modern in (False, True):
+            for args_list, code, text in ((missing, 102, _F36_MISSING), (malformed, 104, _F36_MALFORMED)):
+                for index, args in enumerate(args_list):
+                    rows.clear()
+                    before = len(limiter.keys)
+                    reply = await worker.fetch(_f21_request(args, modern))
+                    result = json.loads(reply.body).get("result", {})
+                    check("F36 correction %s %d %d" % (modern, code, index),
+                          reply.status == 200 and result.get("isError") is True and "structuredContent" not in result
+                          and result.get("content") == [{"type": "text", "text": text}]
+                          and (result.get("resultType") == "complete") == modern
+                          and rows == [_risk_failure(code)] and len(limiter.keys) == before + 1
+                          and marker not in repr((reply.body, reply.headers)) and token not in reply.body)
+
+    with (patch.object(entry, "_record", lambda env, blobs, doubles: rows.append((blobs, doubles))),
+          patch.dict(risk._ONCHAIN), patch.object(risk, "_fetch_json", side_effect=AssertionError) as fetch,
+          patch.object(risk, "cf_fetch", side_effect=AssertionError) as rpc,
+          patch.object(risk, "_cache_get", side_effect=AssertionError) as cache,
+          patch.object(risk, "_owner_powers", side_effect=AssertionError) as owner):
+        asyncio.run(exercise())
+        check("F36 invalid assessments do no provider or cache work",
+              not any(mock.called for mock in (fetch, rpc, cache, owner)))
 
 
 def test_f21_batch_attribution_and_sink_failure():

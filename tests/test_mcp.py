@@ -203,6 +203,86 @@ def test_tools_list_shape():
         check("%s has title" % t["name"], bool(t.get("title")), str(t.get("title")))
 
 
+def test_f36_assessment_preflight_checks_address_shape():
+    # JSON Schema patterns are searched, so a valid substring must never be enough.
+    import re
+
+    evm, mint = "0x" + "aF" * 20, "Bz" * 22
+    good = [evm, "1" * 32, "Z" * 43, mint, "\t " + mint + "\n", " " + evm + "?a=1 ",
+            mint + "?", mint + "?one\ntwo"]
+    bad = ["", " \t\n", "SYNTH", "0xabc...", evm[:-1], evm + "0", "0x" + "9" * 39 + "g",
+           "0x" + "ab" * 32, "https://example.invalid/" + evm, "base_" + evm, "solana_" + mint,
+           "?" + evm, mint + "\u200b", "A" * 31, "A" * 45, *("A" * 31 + c for c in "0OIl")]
+    for dispatch in (mcp_server.handle_mcp_request, mcp_server.handle_modern_request):
+        result = asyncio.run(dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))["result"]
+        schema = next(t["inputSchema"] for t in result["tools"] if t["name"] == "assess_token_risk")
+        field = schema["properties"]["address"]
+        pattern = field.get("pattern", "")
+        label = "F36 " + dispatch.__name__
+        check(label + " required string", schema["required"] == ["address"] and field.get("type") == "string")
+        check(label + " keeps both families and query suffixes", all(re.search(pattern, item) for item in good))
+        check(label + " rejects malformed shapes", not any(re.search(pattern, item) for item in bad))
+        guidance = field.get("description", "").lower()
+        check(label + " verified inputs and discovery handoff", all(word in guidance for word in (
+            "verified", "contract", "case-sensitive", "mint", "flat", "sdk", "assessment_args", "unchanged",
+            "arguments object", "wrapper", "row", "token_address", "absent", "never guess", "chain")))
+
+
+def test_f36_discovery_arguments_and_strict_options_reach_assessment_unchanged():
+    mint = "Bz" * 22
+    listing = _t028_pool("1")
+    listing["relationships"]["base_token"]["data"]["id"] = "solana_" + mint
+    with patch.dict(risk._ONCHAIN, {"key": None, "unusable": False}), \
+            _t028_runtime({"data": [listing]}, {"data": []}) as (_, _, seen):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        reply = call(dict(request, params={"name": "find_new_hot_pools", "arguments": {"chain": "solana"}}))
+        row = reply["result"]["structuredContent"]["pools"][0]
+        args = row["assessment_args"]
+        check("F36 discovery provides the original mint and network",
+              args == {"address": mint, "chain_hint": "solana"} and len(seen) == 2)
+        for dispatch in (mcp_server.handle_mcp_request, mcp_server.handle_modern_request):
+            def assess(fields):
+                params = {"name": "assess_token_risk", "arguments": fields}
+                return asyncio.run(dispatch(dict(request, params=params)))["result"]
+
+            with patch.object(risk, "_fetch_json", return_value=None) as fetch, \
+                    patch.object(risk, "assess", wraps=risk.assess) as run:
+                failed = [assess(item) for item in ({"assessment_args": args}, row, {"token_address": mint})]
+                check("F36 no implicit conversion or lookups", not fetch.called
+                      and all(r.get("isError") and "structuredContent" not in r for r in failed))
+                run.reset_mock()
+                answer = assess(args).get("structuredContent", {})
+                check("F36 direct discovery handoff keeps the unobserved result unknown",
+                      run.await_count == 1 and run.await_args == ((mint, "solana", False), {})
+                      and fetch.called and answer.get("risk_level") == "unknown" and answer.get("address") == mint)
+            token, reference = " \t0x" + "Ab" * 20 + "?sample ", "0x" + "1" * 64
+            options = {"require_requested_network": True, "reference_pool_id": reference}
+            with patch.object(risk, "assess", return_value={"risk_level": "unknown"}) as run:
+                assess(dict(options, address=token, chain_hint="base", verbose=True))
+                check("F36 strict flat arguments pass through once",
+                      run.await_count == 1 and run.await_args == ((token, "base", True), options))
+
+
+def test_f36_address_errors_are_scoped_to_typed_assessment_failures():
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    for dispatch in (mcp_server.handle_mcp_request, mcp_server.handle_modern_request):
+        def message(name):
+            params = {"name": name, "arguments": {"address": "SYNTH"}}
+            result = asyncio.run(dispatch(dict(request, params=params)))["result"]
+            return result["content"][0]["text"]
+
+        with patch.object(risk, "_fetch_json", side_effect=AssertionError) as fetch:
+            malformed = message("assess_token_risk")
+            with patch.object(risk, "assess", side_effect=risk._AssessmentInputError(104, "opaque")):
+                check("F36 reason independent of validator wording",
+                      malformed == message("assess_token_risk") and "params.arguments.address" in malformed)
+            liquidity = ("Invalid token address: 'SYNTH' (EVM needs 0x + 40 hex chars, Solana needs base58 32-44 chars)"
+                         if dispatch is mcp_server.handle_mcp_request else
+                         "Invalid address. Use an EVM or Solana token address.")
+            check("F36 liquidity keeps its own address errors",
+                  message("get_token_liquidity") == liquidity and not fetch.called)
+
+
 def test_every_tool_declares_its_output_shape():
     """W22. A field a caller reads must be declared where a caller looks.
 
