@@ -2,10 +2,15 @@
 
 ## Who can see a report
 
-The scheduled and manual usage checks run the same measurement. Their public
-output is limited to completion or failure. They do not publish the detailed
-report as a log, job summary or artifact. The separate, opt-in operational
-check only publishes aggregate evidence.
+Scheduled and manual checks run `python bench/usage_core.py --days 14` by
+default. The workflow accepts 1 to 31 completed UTC days ending at midnight
+today. The core check reconciles two sets of aggregate counts for the same
+window. An observed empty window passes. Missing or inconsistent counts and
+any v2 or unsupported rows fail the check. Only legacy rows have measured
+tool outcomes. Selecting `detailed_usage` on a manual run adds the independent
+rolling-window diagnostic with its original limits. Both jobs publish only
+a status line and keep reports out of logs, summaries and artifacts. The
+separate opt-in operational check publishes aggregate evidence.
 
 For a detailed report, run `python bench/usage.py --days 14` in a private
 terminal with authorized Analytics read access. Keep any saved output outside
