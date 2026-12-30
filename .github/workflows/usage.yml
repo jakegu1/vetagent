@@ -7,6 +7,11 @@ on:
         description: Measurement window in days.
         required: false
         default: "14"
+      detailed_usage:
+        description: Also run the full diagnostic report privately.
+        required: false
+        type: boolean
+        default: false
       operations_evidence:
         description: Collect bounded aggregate operational evidence (read-only).
         required: false
@@ -17,7 +22,45 @@ on:
     - cron: "0 8 * * 1"
 
 jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Check recorded usage aggregates
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PYTHONIOENCODING: utf-8
+          DAYS: ${{ github.event.inputs.days || '14' }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Usage measurement unavailable because credentials are missing." >&2
+            exit 2
+          fi
+          case "$DAYS" in
+            [1-9]|[12][0-9]|3[01]) ;;
+            *) echo "Usage measurement failed." >&2; exit 2 ;;
+          esac
+          if python bench/usage_core.py --days "$DAYS" >/dev/null 2>&1; then
+            echo "Usage measurement completed."
+          else
+            status=$?
+            echo "Usage measurement failed." >&2
+            exit "$status"
+          fi
+
   usage:
+    if: github.event_name == 'workflow_dispatch' && inputs.detailed_usage == true
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +80,10 @@ jobs:
             echo "Usage measurement unavailable because credentials are missing." >&2
             exit 2
           fi
+          case "$DAYS" in
+            [1-9]|[12][0-9]|3[01]) ;;
+            *) echo "Usage measurement failed." >&2; exit 2 ;;
+          esac
           if python bench/usage.py --days "$DAYS" >/dev/null 2>&1; then
             echo "Usage measurement completed."
           else

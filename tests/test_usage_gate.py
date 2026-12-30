@@ -862,6 +862,10 @@ def test_scheduled_usage_measurement_keeps_details_inside_the_reporter():
     start = workflow.index("\n  usage:")
     end = workflow.index("\n  operations-evidence:")
     job = workflow[start:end]
+    condition = "    if: github.event_name == 'workflow_dispatch' && inputs.detailed_usage == true\n"
+    check("the detailed reporter requires exactly one manual opt-in",
+          job.startswith("\n  usage:\n" + condition) and job.count(condition) == 1)
+    job = job.replace(condition, "", 1)
     setup = re.split(r"(?m)^      (?:#|- name:)", job, maxsplit=1)[0].rstrip()
     check("usage runner setup and pinned actions remain frozen", hashlib.sha256(setup.encode()).hexdigest()
           == "69a2369059200b5e585284d36e9feb4c950fc7494e17903992b72ad4ee0fa617")
@@ -1646,6 +1650,364 @@ def test_t074_missing_numeric_aggregates_are_malformed():
               and "Nothing was set aside" in result["stdout"])
         check("T074 NC3 %s true zero preserves slots and legacy inputs" % name,
               [s for s, _ in result["seen"]] == _t074_expected_slots(True) and len(result["gates"]) == 1)
+
+
+def test_weekly_jobs_are_independent_private_and_bounded():
+    import hashlib
+    import shutil
+    import subprocess
+    import tempfile
+    import textwrap
+    from pathlib import Path
+
+    workflow = (Path(ROOT) / ".github/workflows/usage.yml").read_text(encoding="utf-8")
+    jobs = re.findall(r"(?m)^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1])
+    check("weekly core is always separate from both manual jobs",
+          jobs == ["core", "usage", "operations-evidence"])
+    if "core" not in jobs:
+        return
+    header, rest = workflow.split("\n  core:", 1)
+    core, rest = rest.split("\n  usage:", 1)
+    detail = rest.split("\n  operations-evidence:", 1)[0]
+    flag = re.compile(r"(?m)^      detailed_usage:\n        description: [^\n]+\n"
+                      r"        required: false\n        type: boolean\n        default: false\n")
+    original, count = flag.subn("", header)
+    check("only a false-default boolean is added to the original dispatch, inputs and schedule",
+          count == 1 and hashlib.sha256(original.encode()).hexdigest()
+          == "487b6ce5c6cf8d9d20f847f7e70932ee2e893e9626adbbd2a601ad6e27182f12")
+    check("core is unconditional, bounded, read-only and keeps no checkout credentials",
+          "if:" not in core and re.search(r"(?m)^    timeout-minutes: [1-9][0-9]?$", core)
+          and "    permissions:\n      contents: read\n    steps:\n" in core
+          and "        with:\n          persist-credentials: false\n" in core
+          and '          python-version: "3.12"' in core and core.count("uses:") == 2
+          and "actions/checkout@" in core and "actions/setup-python@" in core)
+    check("a failure does not suppress or get hidden by the other job",
+          all(part not in core + detail for part in ("needs:", "continue-on-error:", "always()")))
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        bash = Path(shutil.which("git")).resolve().parent.parent / "bin/bash.exe"
+    stub = """import os, sys
+from pathlib import Path
+Path("called").write_text(repr(sys.argv[1:]), encoding="utf-8")
+print("::notice::REPORT-CANARY")
+print("::error::ERROR-CANARY", file=sys.stderr)
+sys.exit(int(os.environ["RET"]))
+"""
+    for script, job in (("usage_core.py", core), ("usage.py", detail)):
+        check(script + " binds only data to the original credentials and window",
+              all("          " + key + ": ${{ secrets." + key + " }}" in job
+                  for key in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"))
+              and "          DAYS: ${{ github.event.inputs.days || '14' }}" in job
+              and "GITHUB_" not in job and "upload-artifact" not in job)
+        blocks = re.findall(r"(?ms)^        run: \|\n((?:          [^\n]*\n|\n)+)\Z", job)
+        check(script + " has one static shell command", job.count("run:") == len(blocks) == 1
+              and "${{" not in blocks[0] and ('python bench/' + script + ' --days "$DAYS"') in blocks[0])
+        if len(blocks) != 1:
+            continue
+        for days, code, missing, expected in (
+            ("1", 0, "", 0), ("14", 0, "", 0), ("31", 7, "", 7),
+            ("14", 0, "CLOUDFLARE_API_TOKEN", 2), ("14", 0, "CLOUDFLARE_ACCOUNT_ID", 2),
+            ("0", 0, "", 2), ("32", 0, "", 2), ("2; touch bad", 0, "", 2),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "bench").mkdir()
+                (root / "bench" / script).write_text(stub, encoding="utf-8")
+                channels = {"GITHUB_" + key for key in ("OUTPUT", "ENV", "PATH", "STATE", "STEP_SUMMARY")}
+                for channel in channels:
+                    (root / channel).touch()
+                env = dict(os.environ, BASH_ENV="", GITHUB_TOKEN="", DAYS=days, RET=str(code),
+                           CLOUDFLARE_API_TOKEN="fake", CLOUDFLARE_ACCOUNT_ID="fake",
+                           PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+                           **{key: key for key in channels})
+                if missing:
+                    del env[missing]
+                proc = subprocess.run([bash, "--noprofile", "--norc", "-e", "-c", textwrap.dedent(blocks[0])],
+                                      cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=20)
+                called = root / "called"
+                status = ("Usage measurement completed.", "") if expected == 0 else (
+                    "", "Usage measurement unavailable because credentials are missing." if missing
+                    else "Usage measurement failed.")
+                check(script + " preserves status and only invokes a ready reporter with validated days",
+                      proc.returncode == expected and (proc.stdout.strip(), proc.stderr.strip()) == status
+                      and (not called.exists() if expected == 2
+                           else called.read_text(encoding="utf-8") == repr(["--days", days])))
+                check(script + " keeps private results out of files and GitHub channels",
+                      all((root / key).stat().st_size == 0 for key in channels)
+                      and {p.relative_to(root).as_posix() for p in root.rglob("*")}
+                      <= channels | {"called", "bench", "bench/" + script})
+
+
+_WEEKLY_WINDOW = ("2024-02-28", "2024-03-01")
+
+
+def _weekly_module():
+    if os.path.isfile(os.path.join(ROOT, "bench", "usage_core.py")):
+        import usage_core
+        return usage_core
+
+
+def _weekly_source(core, empty=False, extra=None):
+    def cell(bucket, outcome, n=1, w=1, peak=1):
+        return dict(bucket=bucket, outcome=outcome, n=str(n), w=str(w), peak=peak)
+
+    control, detail = [], []
+    if not empty:
+        control.append(dict(domain="legacy", n="11", w="17", peak=4, tools="11", results="7",
+                            errors="3", unknowns="6", sole="3"))
+        detail = [cell("self", "na", 2, 5, 4), cell("handshake", "ok"), cell("mcp_risk", "sole", 1, 3, 3),
+                  cell("http_risk", "mixed_record"), cell("other_risk", "infra"),
+                  cell("mcp_risk", "unknown_other"), cell("http_liquidity", "blank"),
+                  cell("mcp_discovery", "error", 2, 3, 2), cell("mcp_risk", "low")]
+    if extra:
+        control.append(dict(domain=extra, n=1, w=1, peak=1, tools=0, results=0, errors=0, unknowns=0, sole=0))
+        detail.append(cell(extra, "na"))
+    queries = core.plan(*_WEEKLY_WINDOW)
+    return {key: dict(query=queries[key], data=rows, rows=len(rows))
+            for key, rows in (("control", control), ("detail", detail))}
+
+
+def _weekly_wire(source):
+    import json
+
+    def kind(key):
+        return "String" if key in ("domain", "bucket", "outcome") else "UInt32" if key == "peak" else "UInt64"
+
+    frames = []
+    for frame in source.values():
+        rows = frame["data"]
+        meta = [dict(name=k, type=kind(k)) for k in rows[0]] if rows else []
+        body = dict(rows=frame["rows"], data=rows, rows_before_limit_at_least=80)
+        if meta:
+            body["meta"] = meta
+        frames.append((200, json.dumps(body).encode()))
+    return frames
+
+
+def test_weekly_plan_and_private_reader():
+    from datetime import date
+    import hashlib
+
+    core = _weekly_module()
+    check("the weekly aggregate reporter exists", core is not None)
+    if not core:
+        return
+    queries = core.plan(*_WEEKLY_WINDOW)
+    check("both fixed projections retain exact boundaries, prefixes, labels and limits",
+          {k: hashlib.sha256(q.encode()).hexdigest() for k, q in queries.items()} == {
+              "control": "c2630b1b4c12567661d6714381726f7ddde6156165b317787b1458558c96942d",
+              "detail": "68be3a268f24c78ae370ff88be5cd14bf53133880134c5a7e0d5b87e242ce04d"})
+    for start, end in [("2024-03-01", "2024-03-01"), ("2024-01-01", "2024-03-01"),
+                       ("2024-02-28", "2024-03-02"), ("20240228", "2024-03-01")]:
+        try:
+            core.plan(start, end, today=date(2024, 3, 1))
+        except ValueError:
+            rejected = True
+        else:
+            rejected = False
+        check("only completed canonical UTC windows are planned", rejected)
+    source = _weekly_source(core)
+    report = core.read(*_WEEKLY_WINDOW, source)
+    check("sampled records and exclusions reconcile without double counting",
+          report["state"] == "observed" and report["sampled"] and report["selected_sampled"]
+          and report["domains"] == dict(legacy=17, v2=0, unsupported=0)
+          and report["summary"] == dict(records=11, weight=17, tool_records=8, peak_selected=3,
+              tools=11, outcomes=7, errors=3, blank=1, unknowns=6, only_no_record=3, includes_no_record=4)
+          and report["buckets"]["self"] == {"na": 5} and report["buckets"]["handshake"] == {"ok": 1})
+    frames = iter(_weekly_wire(source))
+    seen = []
+
+    def post(sql):
+        seen.append(sql)
+        return next(frames)
+
+    check("the paired transport binds both local queries and tolerates provider estimates",
+          core.measure_window(*_WEEKLY_WINDOW, post) == report and seen == list(queries.values()))
+    check("only two observed empty projections are empty",
+          core.read(*_WEEKLY_WINDOW, _weekly_source(core, empty=True))["state"] == "empty"
+          and core.read(*_WEEKLY_WINDOW, {})["state"] == "failed")
+    for key, update in [("control", {"rows": 2}), ("detail", {"query": "OTHER"}),
+                        ("control", {"success": False}), ("detail", {"status": 503}),
+                        ("detail", {"errors": ["PRIVATE"]}), ("control", {"error": None}),
+                        ("detail", {"data": []}), ("control", {"rows": True})]:
+        broken = _weekly_source(core)
+        broken[key].update(update)
+        check("bad frame cannot produce a report", set(core.read(*_WEEKLY_WINDOW, broken)) == {"state"})
+    for key, update in [("control", {"peak": 5}), ("control", {"n": 12}), ("control", {"tools": 12}),
+                        ("control", {"unknowns": 5}), ("control", {"sole": 2}), ("control", {"w": 0}),
+                        ("detail", {"n": False}), ("detail", {"outcome": "low"}), ("detail", {"id": 1}),
+                        ("detail", {"w": 1.2}), ("detail", {"peak": 8}), ("detail", {"bucket": "PRIVATE"})]:
+        broken = _weekly_source(core)
+        broken[key]["data"][0].update(update)
+        check("counts, outcomes and exact row fields must reconcile",
+              core.read(*_WEEKLY_WINDOW, broken)["state"] in {"invalid", "inconsistent"})
+    for key, limit in (("control", 4), ("detail", 160)):
+        broken = _weekly_source(core)
+        broken[key].update(data=[broken[key]["data"][0]] * limit, rows=limit)
+        check("hitting either grouping limit is truncation", core.read(*_WEEKLY_WINDOW, broken)
+              == {"state": "truncated"})
+
+
+def test_weekly_sampling_peak_domain():
+    """Both projections must respect the UInt32 peak even when all totals agree."""
+    from contextlib import redirect_stderr, redirect_stdout
+    import io
+    from unittest.mock import patch
+
+    core = _weekly_module()
+    env = {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "fake"}
+    maximum = 2**32 - 1
+    for bucket, outcome in (("mcp_risk", "low"), ("rest", "na")):
+        for name, n, weight, peak, valid in (
+            ("maximum peak", 1, maximum, maximum, True),
+            ("oversized peak", 1, maximum + 1, maximum + 1, False),
+            ("wide sum", 2, maximum + 1, maximum, True),
+            ("wide count", maximum + 1, maximum + 1, 1, True),
+        ):
+            label = bucket + " " + name
+            tools = str(weight if bucket == "mcp_risk" else 0)
+            counts = dict(n=str(n), w=str(weight), peak=peak)
+            control = dict(domain="legacy", **counts, tools=tools, results=tools,
+                           errors="0", unknowns="0", sole="0")
+            detail = dict(bucket=bucket, outcome=outcome, **counts)
+            source = _weekly_source(core, empty=True)
+            source["control"].update(rows=1, data=[control])
+            source["detail"].update(rows=1, data=[detail])
+            for key, row in (("control", control), ("detail", detail)):
+                try:
+                    measured = core.measure(row, set(row) - set(counts))
+                except core.Invalid:
+                    measured = None
+                check(label + " validates the " + key + " row",
+                      measured == ((n, weight, peak) if valid else None))
+
+            frames = _weekly_wire(source)
+            replies = iter(frames)
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(output):
+                report = core.read(*_WEEKLY_WINDOW, source)
+                via_wire = core.measure_window(*_WEEKLY_WINDOW, lambda sql: next(replies))
+                with patch.dict(os.environ, env, clear=True), patch.object(core, "_post", side_effect=frames):
+                    code = core.main(["--days", "2"])
+            for reader, result in (("reader", report), ("transport", via_wire)):
+                check(label + " " + reader + " returns only verified observations",
+                      (result["state"] == "observed" and result["summary"]["records"] == n
+                       and result["summary"]["weight"] == weight and result["summary"]["tools"] == int(tools))
+                      if valid else result == {"state": "invalid"})
+            check(label + " preserves silent CLI status",
+                  type(code) is int and (code == 0) == valid and not output.getvalue())
+
+
+def test_weekly_wire_failures_have_no_partial_answer():
+    core = _weekly_module()
+    if not core:
+        return
+    empty = (200, b'{"data":[],"rows":0}')
+    for bad in ((302, empty[1]), (500, empty[1]), (200, b'\xff'), (200, b'[]'),
+                (200, b'{"data":[]}'), (200, b'{"data":[],"rows":0,"rows":0}'),
+                (200, b'{"data":[],"rows":0,"rows_before_limit":1}'),
+                (200, b'{"data":[],"rows":0,"success":false}'),
+                (200, b'{"data":[],"rows":0,"error":"PRIVATE"}'),
+                (200, b'{"data":[],"rows":0,"query":"OTHER"}'),
+                (200, b'{"data":[],"rows":0,"meta":[{"name":"PRIVATE"}]}'),
+                (200, b'{"data":[],"rows":0,"rows_before_limit_at_least":1e999}'),
+                (200, b'{"data":[],"rows":NaN}'), (200, b'{"rows":0,"data":null}'),
+                (200, empty[1] + b' ' * (256 * 1024)), None):
+        calls = []
+
+        def post(sql):
+            calls.append(sql)
+            if len(calls) == 1:
+                return empty
+            if bad is None:
+                raise OSError("PRIVATE")
+            return bad
+
+        answer = core.measure_window(*_WEEKLY_WINDOW, post)
+        check("a failed second projection stays unavailable without retry or echo",
+              len(calls) == 2 and set(answer) == {"state"}
+              and answer["state"] in {"invalid", "failed", "truncated", "inconsistent"})
+
+
+def test_weekly_cli_uses_one_clock_two_bounded_posts_and_no_public_report():
+    from contextlib import redirect_stdout, redirect_stderr
+    from datetime import datetime, timedelta, timezone
+    import http.client
+    import io
+    from unittest.mock import patch
+
+    core = _weekly_module()
+    if not core:
+        return
+    now = datetime(2024, 3, 1, 23, 59, 59, tzinfo=timezone.utc)
+    credentials = {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "SECRET-CANARY"}
+
+    def run(args, frames, env=credentials):
+        requests, times, reads = [], [], []
+        captured = io.StringIO()
+
+        class Clock:
+            @staticmethod
+            def now(zone):
+                times.append(zone)
+                return now + timedelta(days=len(times) - 1)
+
+        class HTTPS:
+            def __init__(self, host, *, timeout):
+                assert host == "api.cloudflare.com" and 0 < timeout <= 60
+
+            def request(self, method, path, body, headers):
+                assert method == "POST" and path == "/client/v4/accounts/" + "a" * 32 + "/analytics_engine/sql"
+                assert headers["Content-Type"] == "text/plain" and headers["x-mcp-client"] == "vetagent-manual-probe"
+                assert headers["Authorization"] == "Bearer SECRET-CANARY"
+                requests.append(body)
+
+            def getresponse(self):
+                self.status, self.body = frames[len(requests) - 1]
+                return self
+
+            def getheader(self, name, default=None):
+                return {"content-type": "application/json", "content-length": str(len(self.body))}.get(
+                    name.lower(), default)
+
+            def read(self, amount):
+                reads.append(amount)
+                return self.body[:amount]
+
+            def close(self):
+                pass
+
+        with patch.dict(os.environ, env, clear=True), patch.object(core, "datetime", Clock), \
+                patch.object(http.client, "HTTPSConnection", HTTPS), patch("socket.create_connection",
+                side_effect=AssertionError("unexpected transport")), redirect_stdout(captured), redirect_stderr(captured):
+            rc = core.main(args)
+        check("the CLI prints no input, result, provider error or diagnostics", captured.getvalue() == "")
+        return rc, requests, times, reads
+
+    for days, empty in (("1", True), ("14", False), ("31", False)):
+        rc, requests, times, reads = run(["--days", days], _weekly_wire(_weekly_source(core, empty)))
+        start = (now.date() - timedelta(days=int(days))).isoformat()
+        queries = core.plan(start, now.date().isoformat())
+        check("a complete window uses one UTC clock and two bounded HTTPS requests",
+              rc == 0 and times == [timezone.utc] and requests == [s.encode() for s in queries.values()]
+              and len(reads) == 2 and all(0 < n <= 256 * 1024 + 1 for n in reads))
+    for domain in ("unsupported", "v2"):
+        for empty in (False, True):
+            data = _weekly_source(core, empty, domain)
+            check("out-of-scope storage is visible and prevents full CLI success",
+                  core.read(*_WEEKLY_WINDOW, data)["domains"][domain] == 1
+                  and run(["--days", "14"], _weekly_wire(data))[0] != 0)
+    for args in ([], ["--days", "0"], ["--days", "32"], ["--days", "-1"], ["--days", "2.5"],
+                 ["--days", " 2"], ["--days", "2\n"], ["--days", "PRIVATE"], ["--write-verdicts", "PRIVATE"]):
+        rc, requests, _, _ = run(args, [])
+        check("invalid CLI input fails before transport", rc != 0 and not requests)
+    for missing in credentials:
+        rc, requests, _, _ = run(["--days", "14"], [], {**credentials, missing: ""})
+        check("both credentials are required before transport", rc != 0 and not requests)
+    for status, body in ((302, b'{"data":[],"rows":0}'), (200, b'{"error":"PRIVATE"}'),
+                         (200, b'{"data":[],"rows":0}' + b' ' * (256 * 1024))):
+        rc, requests, _, _ = run(["--days", "14"], [(status, body)])
+        check("errors, redirects and oversized replies fail without retry", rc != 0 and len(requests) == 1)
 
 
 def main():
