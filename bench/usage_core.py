@@ -167,7 +167,7 @@ def envelope(reply, sql, key):
 def measure(row, other):
     check(type(row) is dict and set(row) == set(TOTAL) | set(other))
     n, w, p = [number(row[k]) for k in TOTAL]
-    check(n > 0 and p > 0 and n + p - 1 <= w <= n * p)
+    check(n > 0 and 0 < p < 2**32 and n + p - 1 <= w <= n * p)
     return n, w, p
 
 
