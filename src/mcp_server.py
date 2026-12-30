@@ -542,8 +542,15 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "address": {"type": "string",
-                            "description": "Token contract address: ERC-20 (0x + 40 hex) or Solana (base58)"},
+                "address": {
+                    "type": "string",
+                    "pattern": r"^\s*(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})(\?[\s\S]*|\s*)$",
+                    "description": "Pass address in flat SDK arguments. Use a verified EVM token contract "
+                                   "(0x + 40 hex digits) or case-sensitive Solana mint (32-44 base58 characters). "
+                                   "Shape alone cannot verify a token. From discovery, pass assessment_args "
+                                   "unchanged as the entire arguments object without a wrapper, row or "
+                                   "token_address alias. If absent, ask. Never guess an address or chain.",
+                },
                 "chain_hint": {"type": "string",
                                "description": "Optional chain name (ethereum / bsc / base / polygon / "
                                               "arbitrum / solana). Strongly recommended: Ethereum forks "
@@ -1141,6 +1148,15 @@ def _discovery_options(args):
 _MCP_SCOPE_CORRECTION = ("Put all assessment inputs in params.arguments. Use chain_hint for the network "
                          "and require_requested_network=true to require it.")
 
+_MCP_ADDRESS_CORRECTIONS = {
+    102: ("Invalid token address. params.arguments.address is missing or blank. "
+          "From discovery, pass assessment_args unchanged as the entire arguments object when present. "
+          "Otherwise ask for a verified contract or mint. Never guess an address or chain."),
+    104: ("Invalid token address. For params.arguments.address, use a verified EVM token contract "
+          "(0x + 40 hex digits) or case-sensitive Solana mint (32-44 base58 characters). "
+          "Avoid symbols, URLs, pool IDs and chain prefixes."),
+}
+
 
 def _mcp_assessment_hint(args):
     """MCP accepts a repeated network name, never an implicit preference from REST's chain."""
@@ -1261,7 +1277,11 @@ async def _call_tool(req_id, params, *, modern=False, message=None):
             return _error(req_id, INVALID_PARAMS, "Unknown tool: %s" % name)
     except ValueError as e:
         # Tool errors let the calling model correct input or handle a refused scope.
-        if modern:
+        # Only the typed assessment failure identifies the cause. Its text can contain caller input.
+        if (name == "assess_token_risk" and type(e) is risk._AssessmentInputError
+                and type(e.reason) is int and e.reason in _MCP_ADDRESS_CORRECTIONS):
+            message = _MCP_ADDRESS_CORRECTIONS[e.reason]
+        elif modern:
             message = _modern_input_error(e)
         else:
             message = str(e)
