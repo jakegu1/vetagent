@@ -542,8 +542,15 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "address": {"type": "string",
-                            "description": "Token contract address: ERC-20 (0x + 40 hex) or Solana (base58)"},
+                "address": {
+                    "type": "string",
+                    "pattern": r"^\s*(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})(\?[\s\S]*|\s*)$",
+                    "description": "Pass address in flat SDK arguments. Use a verified EVM token contract "
+                                   "(0x + 40 hex digits) or case-sensitive Solana mint (32-44 base58 characters). "
+                                   "Shape alone cannot verify a token. From discovery, pass assessment_args "
+                                   "unchanged as the entire arguments object without a wrapper, row or "
+                                   "token_address alias. If absent, ask. Never guess an address or chain.",
+                },
                 "chain_hint": {"type": "string",
                                "description": "Optional chain name (ethereum / bsc / base / polygon / "
                                               "arbitrum / solana). Strongly recommended: Ethereum forks "
